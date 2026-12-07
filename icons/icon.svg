@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="w" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7a4d2b"/><stop offset="1" stop-color="#3e2513"/></linearGradient>
+    <filter id="s" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="10" stdDeviation="12" flood-opacity=".45"/></filter>
+  </defs>
+  <rect width="512" height="512" rx="0" fill="url(#w)"/>
+  <g filter="url(#s)">
+    <g transform="rotate(-14 256 270)"><rect x="146" y="120" width="220" height="262" rx="6" fill="#f3ecdc"/><rect x="164" y="138" width="184" height="184" fill="#c0563f"/></g>
+    <g transform="rotate(9 256 270)"><rect x="146" y="120" width="220" height="262" rx="6" fill="#f7f2e6"/><rect x="164" y="138" width="184" height="184" fill="#3b7a4f"/></g>
+    <g transform="rotate(-2 256 270)"><rect x="146" y="120" width="220" height="262" rx="6" fill="#fffdf7"/><rect x="164" y="138" width="184" height="184" fill="#6f98c2"/>
+      <circle cx="300" cy="186" r="22" fill="#f6e3a8"/><path d="M164 322l66-78 46 50 30-30 42 58z" fill="#2f5a3e"/></g>
+  </g>
+</svg>
