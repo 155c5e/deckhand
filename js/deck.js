@@ -10,7 +10,7 @@ import {
   state, byKey, node, at, orderKeys, pendingPiles, countUnder, isLeaf, keysUnder, rootId,
   kidsOf, isMulti, relocate, setPlaces, placesOf, tagsOf, toggleTag, QUICK, emit, roleOf,
 } from './store.js';
-import { displayUrl, fileOf } from './sources.js';
+import { displayUrlAsync } from './sources.js';
 import { icon, onBack, lightbox, toast } from './dialogs.js';
 import { printEl, pileBlock } from './desk.js';
 import { saveProgress } from './session.js';
@@ -247,8 +247,7 @@ function makeCard(key) {
     if (S && card === topCard()) sizePile();
   };
   img.onerror = () => card.classList.add('broken');
-  const setSrc = () => { img.src = displayUrl(p); };
-  if (p.origin === 'local' && !p.file) fileOf(p).then(setSrc, () => card.classList.add('broken')); else setSrc();
+  displayUrlAsync(p).then((u) => { if (u) img.src = u; else card.classList.add('broken'); }, () => card.classList.add('broken'));
   card.__r = (hashRand(key) - .5) * 12;
   attachDrag(card, key);
   return card;
@@ -671,7 +670,7 @@ function onKey(e) {
 function openBig(key) {
   const p = byKey.get(key);
   const tags = tagsOf(key);
-  lightbox(displayUrl(p), `${p.relPath}  ·  ${fmtDate(p.mtime)}${tags.length ? '  ·  🏷 ' + tags.join(', ') : ''}`);
+  displayUrlAsync(p).then((u) => lightbox(u, `${p.relPath}  ·  ${fmtDate(p.mtime)}${tags.length ? '  ·  🏷 ' + tags.join(', ') : ''}`), () => {});
 }
 
 // ---------------------------------------------------------------- finished pile

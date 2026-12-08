@@ -49,7 +49,10 @@ export function loadSessionFile() {
     if (!f) return;
     try {
       const obj = JSON.parse(await f.text());
-      const ok = await confirmBox({ title: 'Load this session?', text: `Saved ${fmtDate(obj.savedAt)} ${time(obj.savedAt)}. Your current piles and sorting are replaced by it. No files are changed.`, ok: 'Load session' });
+      const from = obj?.source?.label || obj?.source?.path || '';
+      const here = state.source?.label || state.source?.path || '';
+      const other = from && here && from !== here ? ` It was made for “${from}”, but you have “${here}” open: photos with the same names will count as sorted.` : '';
+      const ok = await confirmBox({ title: 'Load this session?', text: `Saved ${fmtDate(obj.savedAt)} ${time(obj.savedAt)}. Your current piles and sorting are replaced by it. No files are changed.${other}`, ok: 'Load session' });
       if (!ok) return;
       importSession(obj);
       toast('Session loaded');

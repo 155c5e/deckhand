@@ -103,7 +103,10 @@ export function sheet({ title, body, actions = [], className = '', onClose, dism
   setActions(actions);
 
   let closed = false;
-  const release = onBack(() => close(true));
+  // A sheet that can't be dismissed (e.g. filing progress) swallows the back button instead.
+  let release;
+  const guard = () => { release = onBack(dismissable ? () => close(true) : guard); };
+  guard();
   function close(fromBack) {
     if (closed) return;
     closed = true;

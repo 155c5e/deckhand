@@ -132,6 +132,32 @@ What happens depends on where the photos came from:
 Browsers on Android can't move files on the phone's storage. On a phone, use **pCloud** to sort in
 place, or take the ZIP.
 
+## Safety: what can and can't touch your files
+
+Only **File away** ever changes files. Sorting, undo, removing piles or levels, Reset / Start over,
+loading or saving a session, and disconnecting pCloud never touch a file. Nothing in the app ever
+asks pCloud to delete anything.
+
+When filing:
+- a photo is only removed from its old place after its new copy is completely written (or pCloud
+  has confirmed an upload of the full size), and only if the file at that name is still the one
+  that was loaded;
+- names are never reused: an existing file or `.xmp` sidecar is never overwritten (`IMG (2).jpg`,
+  `IMG.HEIC.xmp`, …);
+- only one filing run can happen at a time, and the back button can't interrupt it;
+- writing tags keeps every byte of the image and only adds keywords to the metadata.
+
+Worth knowing:
+- on your device, moves and in-place tag writes don't go through the recycle bin. On pCloud,
+  overwritten files keep their previous version;
+- with "Open a folder", a photo filed only into a pCloud-folder pile ends up only in pCloud;
+- moved or tagged files on your device get today's "modified" date (the date taken inside the
+  photo is kept);
+- session files are checked before they're loaded, and the pCloud sign-in only accepts a token the
+  app itself asked for;
+- the pCloud token is kept in this browser's storage. On a shared `*.github.io` address, other
+  pages of the same GitHub account can read it, so use your own domain if that matters to you.
+
 ## pCloud
 
 pCloud doesn't hand out plain API keys. You can connect in three ways (all inside the app):

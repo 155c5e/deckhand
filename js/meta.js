@@ -86,14 +86,14 @@ export function mergeXmp(xml, tags) {
     if (!m) return false;
     const have = new Set([...m[2].matchAll(/<rdf:li[^>]*>([\s\S]*?)<\/rdf:li>/g)].map((x) => xmlUnesc(x[1])));
     const extra = items.filter((t) => !have.has(t)).map((t) => `<rdf:li>${xmlEsc(t)}</rdf:li>`).join('');
-    xml = xml.replace(re, `$1$2${extra}$3`);
+    xml = xml.replace(re, (_, a, b, c) => a + b + extra + c); // a function: tags may contain '$'
     return true;
   };
   if (addTo('dc:subject', tags.flat)) missingDc = false;
   else if (/<dc:subject[\s>/]/.test(xml)) missingDc = false; // odd form; don't add a duplicate
   if (addTo('lr:hierarchicalSubject', tags.hier)) missingLr = false;
   else if (/<lr:hierarchicalSubject[\s>/]/.test(xml)) missingLr = false;
-  if (missingDc || missingLr) xml = xml.replace(/<\/rdf:RDF>/, `${description(tags, missingDc, missingLr)}\n </rdf:RDF>`);
+  if (missingDc || missingLr) { const d = description(tags, missingDc, missingLr); xml = xml.replace(/<\/rdf:RDF>/, () => `${d}\n </rdf:RDF>`); }
   return xml;
 }
 

@@ -16,7 +16,8 @@ export const pcloud = {
   get ok() { return !!state.pcloud.token; },
 
   url(method, params = {}, withAuth = true) {
-    const u = new URL(`https://${state.pcloud.host}/${method}`);
+    const host = HOSTS.includes(state.pcloud.host) ? state.pcloud.host : 'api.pcloud.com';
+    const u = new URL(`https://${host}/${method}`);
     for (const [k, v] of Object.entries(params)) if (v != null) u.searchParams.set(k, v);
     if (withAuth) u.searchParams.set(state.pcloud.tokenType, state.pcloud.token);
     return u.toString();
@@ -78,7 +79,7 @@ export const pcloud = {
   beginOAuth(clientId) {
     state.pcloud.clientId = clientId.trim();
     save();
-    const st = Math.random().toString(36).slice(2);
+    const st = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, '0')).join('');
     sessionStorage.setItem('deckhand.oauth', st);
     const u = new URL('https://my.pcloud.com/oauth2/authorize');
     u.searchParams.set('client_id', state.pcloud.clientId);
@@ -93,11 +94,15 @@ export const pcloud = {
     if (!location.hash.includes('access_token=')) return false;
     const h = new URLSearchParams(location.hash.slice(1));
     history.replaceState(null, '', location.pathname + location.search);
+    // Only accept a token we asked for in this tab (a crafted link can't swap in someone else's
+    // account), and only ever talk to pCloud's own API hosts.
     const expected = sessionStorage.getItem('deckhand.oauth');
-    if (expected && h.get('state') !== expected) return false;
+    sessionStorage.removeItem('deckhand.oauth');
+    if (!expected || h.get('state') !== expected || !h.get('access_token')) return false;
+    const host = h.get('hostname');
     Object.assign(state.pcloud, {
       token: h.get('access_token'), tokenType: 'access_token',
-      host: h.get('hostname') || (h.get('locationid') === '2' ? 'eapi.pcloud.com' : 'api.pcloud.com'),
+      host: HOSTS.includes(host) ? host : h.get('locationid') === '2' ? 'eapi.pcloud.com' : 'api.pcloud.com',
     });
     save();
     return true;
@@ -265,7 +270,35 @@ const thumbWaiters = new Map();
 let thumbQueue = [];
 let thumbActive = 0;
 
+// pCloud images: fetched and shown from blob: URLs, so the access token never sits in an <img>
+// address (long-press → copy / share image would hand it out). Falls back to the plain URL if the
+// fetch is refused, so pictures still show.
+const pcFull = new Map();            // key -> blob URL, most recent last (small LRU)
+const pcFullWaiters = new Map();
+async function pcloudImage(url) {
+  try {
+    const r = await fetch(url);
+    const type = r.headers.get('content-type') || '';
+    if (!r.ok || !type.startsWith('image/')) return url;
+    return URL.createObjectURL(await r.blob());
+  } catch { return url; }
+}
+function pcloudFull(p) {
+  if (pcFull.has(p.key)) { const u = pcFull.get(p.key); pcFull.delete(p.key); pcFull.set(p.key, u); return Promise.resolve(u); }
+  if (pcFullWaiters.has(p.key)) return pcFullWaiters.get(p.key);
+  const pr = pcloudImage(pcloud.thumb(p.fileid, 1020, 1020)).then((u) => {
+    pcFullWaiters.delete(p.key);
+    pcFull.set(p.key, u);
+    while (pcFull.size > 40) { const [k, old] = pcFull.entries().next().value; pcFull.delete(k); if (old.startsWith('blob:')) setTimeout(() => URL.revokeObjectURL(old), 60000); }
+    return u;
+  });
+  pcFullWaiters.set(p.key, pr);
+  return pr;
+}
+
 export function releaseUrls() {
+  for (const u of pcFull.values()) if (u.startsWith('blob:')) URL.revokeObjectURL(u);
+  pcFull.clear(); pcFullWaiters.clear();
   for (const u of fullUrls.values()) URL.revokeObjectURL(u);
   for (const u of thumbUrls.values()) if (u && u.startsWith('blob:')) URL.revokeObjectURL(u);
   fullUrls.clear(); thumbUrls.clear(); thumbWaiters.clear(); thumbQueue = [];
@@ -277,23 +310,29 @@ export async function fileOf(p) {
   throw new Error('File is no longer available');
 }
 
-/** URL good for showing the photo big on a card. */
+/** URL good for showing the photo big on a card ('' for pCloud until fetched: use displayUrlAsync). */
 export function displayUrl(p) {
-  if (p.origin === 'pcloud') return pcloud.thumb(p.fileid, 1020, 1020);
+  if (p.origin === 'pcloud') return pcFull.get(p.key) || '';
   let u = fullUrls.get(p.key);
   if (!u && p.file) { u = URL.createObjectURL(p.file); fullUrls.set(p.key, u); }
   return u || '';
 }
 
 export async function displayUrlAsync(p) {
+  if (p.origin === 'pcloud') return pcloudFull(p);
   if (p.origin === 'local' && !p.file) await fileOf(p);
   return displayUrl(p);
 }
 
 /** Small thumbnail URL (for piles and grids). Resolves null if the browser can't decode it. */
 export function thumbUrl(p) {
-  if (p.origin === 'pcloud') return Promise.resolve(pcloud.thumb(p.fileid, 240, 240));
   if (thumbUrls.has(p.key)) return Promise.resolve(thumbUrls.get(p.key));
+  if (p.origin === 'pcloud') {
+    if (thumbWaiters.has(p.key)) return thumbWaiters.get(p.key);
+    const pr = pcloudImage(pcloud.thumb(p.fileid, 240, 240)).then((u) => { thumbWaiters.delete(p.key); thumbUrls.set(p.key, u); return u; });
+    thumbWaiters.set(p.key, pr);
+    return pr;
+  }
   if (thumbWaiters.has(p.key)) return thumbWaiters.get(p.key);
   const pr = new Promise((resolve) => { thumbQueue.push({ p, resolve }); });
   thumbWaiters.set(p.key, pr);
@@ -302,7 +341,6 @@ export function thumbUrl(p) {
 }
 
 export function thumbUrlSync(p) {
-  if (p.origin === 'pcloud') return pcloud.thumb(p.fileid, 240, 240);
   return thumbUrls.get(p.key);
 }
 

@@ -1,5 +1,6 @@
 // Offline app shell. Bump VERSION when files change.
-const VERSION = 'deckhand-v5';
+const VERSION = 'deckhand-v6';
+const FONTS = 'deckhand-fonts'; // kept across versions
 const SHELL = [
   './', 'index.html', 'styles.css', 'manifest.webmanifest',
   'js/main.js', 'js/util.js', 'js/store.js', 'js/sources.js', 'js/meta.js', 'js/zip.js',
@@ -12,7 +13,7 @@ self.addEventListener('install', (e) => {
 });
 
 self.addEventListener('activate', (e) => {
-  e.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== VERSION).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
+  e.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== VERSION && k !== FONTS).map((k) => caches.delete(k)))).then(() => self.clients.claim()));
 });
 
 self.addEventListener('fetch', (e) => {
@@ -20,7 +21,7 @@ self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET') return;
   // Fonts: cache on first use so the desk looks right offline.
   if (url.host === 'fonts.googleapis.com' || url.host === 'fonts.gstatic.com') {
-    e.respondWith(caches.open(VERSION + '-fonts').then(async (c) => {
+    e.respondWith(caches.open(FONTS).then(async (c) => {
       const hit = await c.match(e.request);
       if (hit) return hit;
       const res = await fetch(e.request);

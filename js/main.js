@@ -7,7 +7,7 @@ import { initDeck, openDeck, deckOpen, relayout } from './deck.js';
 import { initViewer, openViewer } from './viewer.js';
 import { sheet, toast, icon, confirmBox, withBusy } from './dialogs.js';
 import { connectPcloud as connectUi, browsePcloud } from './pcloudui.js';
-import { plan, run, target } from './apply.js';
+import { plan, run, target, isFiling } from './apply.js';
 import { saveProgress, downloadSession, loadSessionFile, offerPcloudSession, savedLabel } from './session.js';
 
 store.load();
@@ -39,8 +39,22 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') {
 
 // ---------------------------------------------------------------- loading photos
 
-function useLoaded(list, source) {
+async function useLoaded(list, source) {
   releaseUrls();
+  const prev = state.source;
+  // Device photos are keyed by their path inside the folder, so a *different* folder with the
+  // same file names would look already sorted (and get filed without you seeing it). Ask first.
+  if (prev && prev.type === 'local' && source.type === 'local' && prev.label !== source.label) {
+    const hits = list.filter((p) => (state.assign[p.key] || []).some((id) => id !== store.rootId()) || store.tagsOf(p.key).length).length;
+    if (hits) {
+      const fresh = await confirmBox({
+        title: 'Start fresh for this folder?',
+        text: `Your sorting so far was for “${prev.label}”. ${plural(hits, 'photo')} in “${source.label}” ${hits === 1 ? 'has' : 'have'} the same name as one you sorted there, so ${hits === 1 ? 'it' : 'they'} would look already sorted. Start fresh? Your piles and tags list stay; only the decisions are cleared.`,
+        ok: 'Start fresh',
+      });
+      if (fresh) { state.assign = {}; state.photoTags = {}; }
+    }
+  }
   state.source = source;
   store.setPhotos(list);
   const pend = store.totalPending();
@@ -210,12 +224,20 @@ function openApply() {
 
   const actions = () => [
     { label: 'Cancel' },
-    { label: 'File them away', primary: true, icon: 'folder', disabled: !plan({ tags: tagCb.checked, tagFolders: kwCb.checked }).items.length || (!moveCb.checked && !tagCb.checked) || (tgt !== 'pcloud' && pl.cloud > 0 && moveCb.checked && !pcloud.ok), onClick: () => { go(); } },
+    { label: 'File them away', primary: true, icon: 'folder', disabled: !plan({ tags: tagCb.checked, tagFolders: kwCb.checked }).items.length || (!moveCb.checked && !tagCb.checked) || (tgt !== 'pcloud' && pl.cloud > 0 && moveCb.checked && !pcloud.ok), onClick: () => go() },
   ];
   const s = sheet({ title: 'File them away', body, actions: actions() });
   drawFolders();
 
+  let starting = false;
+  // Returns false so the sheet stays put (button disabled) until we close it ourselves.
   async function go() {
+    if (starting || isFiling()) return false;
+    starting = true;
+    try { await start(); } finally { starting = false; }
+    return false;
+  }
+  async function start() {
     const opts = { move: moveCb.checked, tags: tagCb.checked, tagFolders: kwCb.checked, dest: tgt === 'zip' ? zipMode : tgt };
     if (opts.dest === 'copyto') {
       try { opts.destDir = await window.showDirectoryPicker({ id: 'deckhand-out', mode: 'readwrite' }); }
@@ -231,19 +253,30 @@ function openApply() {
 }
 
 async function progress(opts) {
+  if (isFiling()) { toast('Already filing, hang on', { error: true }); return; }
   let stop = false;
+  const leaving = (e) => { e.preventDefault(); e.returnValue = ''; };
+  window.addEventListener('beforeunload', leaving);
   const meter = el('i');
   const line = el('p.muted', 'Starting…');
   const s = sheet({
     title: opts.move || opts.dest === 'copyto' ? 'Filing…' : 'Tagging…', body: el('div', el('div.meter', meter), line), dismissable: false,
     actions: [{ label: 'Stop', onClick: () => { stop = true; line.textContent = 'Stopping after this file…'; return false; } }],
   });
-  const res = await run({
-    ...opts,
-    shouldStop: () => stop,
-    onProgress: (i, n, name) => { meter.style.width = (n ? (i / n) * 100 : 100) + '%'; line.textContent = name ? `${i + 1} / ${n} · ${name}` : 'Done'; },
-  });
-  s.close();
+  let res;
+  try {
+    res = await run({
+      ...opts,
+      shouldStop: () => stop,
+      onProgress: (i, n, name) => { meter.style.width = (n ? (i / n) * 100 : 100) + '%'; line.textContent = name ? `${i + 1} / ${n} · ${name}` : 'Done'; },
+    });
+  } catch (e) {
+    toast(e.message || String(e), { error: true });
+    return;
+  } finally {
+    window.removeEventListener('beforeunload', leaving);
+    s.close();
+  }
   if (res.filedKeys.length) store.removePhotos(res.filedKeys);
   done(res);
 }

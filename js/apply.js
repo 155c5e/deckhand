@@ -1,7 +1,7 @@
 // "File them away": move photos into folders and/or write tags, for every kind of source.
 // A photo that sits in several piles is moved into the first folder and copied into the others.
 
-import { state, photos, placesOf, tagsOf, folderOf, keywordsOf } from './store.js';
+import { state, photos, placesOf, tagsOf, folderOf, keywordsOf, cleanTag } from './store.js';
 import { pcloud, local, fileOf, readBytes } from './sources.js';
 import { writeTags, xmpPacket } from './meta.js';
 import { Zip } from './zip.js';
@@ -24,7 +24,9 @@ export const destLabel = (d) => (d.from === 'cloud' ? 'pCloud: /' : d.from === '
 function keywords(places, extras, withFolders) {
   const flat = new Set(), hier = new Set();
   for (const id of places) {
-    const k = keywordsOf(id);
+    const raw = keywordsOf(id);
+    // pile names become keywords: no ; or | (they'd split into several keywords / levels)
+    const k = { all: raw.all.map(cleanTag), required: raw.required.map((ch) => ch.map(cleanTag)) };
     for (const ch of k.required) { flat.add(ch[ch.length - 1]); hier.add(ch.join('|')); }
     if (withFolders && k.all.length) { k.all.forEach((n) => flat.add(n)); hier.add(k.all.join('|')); }
   }
@@ -76,7 +78,17 @@ export function target() {
  * opts: { move, tags, dest: 'pcloud'|'folder'|'copyto'|'zip', destDir?, onProgress(i,n,name), shouldStop() }
  * returns { done, failed:[{name,error}], filedKeys:[], zip?:Blob, sidecars }
  */
+let running = false;
+export const isFiling = () => running;
+
 export async function run(opts) {
+  // Never two runs at once: they'd pick the same "free" names and overwrite each other's files.
+  if (running) throw new Error('Already filing');
+  running = true;
+  try { return await runOnce(opts); } finally { running = false; }
+}
+
+async function runOnce(opts) {
   const into = opts.move || opts.dest === 'copyto';
   // Only photos that will actually change: going into a folder, or getting keywords.
   const items = plan({ tags: opts.tags, tagFolders: opts.tagFolders }).items
@@ -124,11 +136,12 @@ export async function run(opts) {
         if (opts.move && dests.length) res.filedKeys.push(p.key);
       } else if (root && cloudOnly) {
         // moved to pCloud: take it out of the device folder (a copy-to run leaves originals alone)
-        if (opts.dest === 'folder' && opts.move) { await p.dir.removeEntry(p.name); res.filedKeys.push(p.key); }
+        if (opts.dest === 'folder' && opts.move) { await removeOriginal(p); res.filedKeys.push(p.key); }
       } else if (root) {
         const mode = opts.dest === 'copyto' ? 'copy' : opts.move && dests.length ? 'move' : 'inplace';
-        await localFile(p, root, dests.map((d) => d.segs), bytes, sidecar, mode);
+        const warn = await localFile(p, root, dests.map((d) => d.segs), bytes, sidecar, mode);
         if (mode === 'move') res.filedKeys.push(p.key);
+        if (warn) res.failed.push({ name: p.relPath || p.name, error: warn });
       }
       if (toCloud.length) res.uploaded++;
       res.done++;
@@ -150,12 +163,30 @@ async function ensureDir(root, segs) {
   return d;
 }
 
+// Only "not found" means a name is free. Anything else (a folder of that name, no permission…)
+// means "don't use it", so nothing is ever written over an existing entry.
+async function taken(dir, n) {
+  try { await dir.getFileHandle(n); return true; } catch (e) { return e?.name !== 'NotFoundError'; }
+}
 async function freeName(dir, name) {
   const [stem, ext] = splitExt(name);
-  for (let i = 1; ; i++) {
+  for (let i = 1; i < 10000; i++) {
     const n = i === 1 ? name : `${stem} (${i})${ext}`;
-    try { await dir.getFileHandle(n); } catch { return n; }
+    if (!(await taken(dir, n))) return n;
   }
+  throw new Error('No free file name');
+}
+
+/** Sidecar names that never replace an existing one: IMG.xmp, else IMG.HEIC.xmp, else IMG (2).xmp… */
+export function sidecarCandidates(photoName) {
+  const [stem] = splitExt(photoName);
+  const out = [stem + '.xmp', photoName + '.xmp'];
+  for (let i = 2; i < 200; i++) out.push(`${stem} (${i}).xmp`);
+  return out;
+}
+async function writeSidecar(dir, photoName, data) {
+  for (const n of sidecarCandidates(photoName)) if (!(await taken(dir, n))) return writeTo(dir, n, data);
+  throw new Error('No free name for the .xmp sidecar');
 }
 
 async function writeTo(dir, name, data) {
@@ -166,18 +197,27 @@ async function writeTo(dir, name, data) {
   return fh;
 }
 
+/** Delete the original, but only if what's at that name is still the very file we loaded. */
+async function removeOriginal(p) {
+  if (!p.dir) throw new Error('Can’t reach the original folder; original kept');
+  const h = await p.dir.getFileHandle(p.name);
+  if (p.handle && !(await h.isSameEntry(p.handle))) throw new Error('A different file now has this name; nothing deleted');
+  await p.dir.removeEntry(p.name);
+}
+
+/** Returns a warning string if the photo was filed but its sidecar couldn't be written. */
 async function localFile(p, root, dests, bytes, sidecar, mode) {
-  const [stem] = splitExt(p.name);
   if (mode === 'inplace') {
     if (bytes) { await writeTo(p.dir || root, p.name, bytes); p.file = null; }
-    if (sidecar) await writeTo(p.dir || root, stem + '.xmp', sidecar);
-    return;
+    if (sidecar) await writeSidecar(p.dir || root, p.name, sidecar);
+    return null;
   }
+  let warn = null;
   const targets = dests.length ? dests : [[]];
   // Copies first (they need the original), the move into the first folder last.
   for (let i = targets.length - 1; i >= 0; i--) {
     const dest = await ensureDir(root, targets[i]);
-    const name = await freeName(dest, p.name);
+    let name = await freeName(dest, p.name);
     if (mode === 'copy' || i > 0) {
       await writeTo(dest, name, bytes || (await fileOf(p)));
     } else {
@@ -186,12 +226,23 @@ async function localFile(p, root, dests, bytes, sidecar, mode) {
         try { await p.handle.move(dest, name); moved = true; } catch { /* fall back to copy + delete */ }
       }
       if (!moved) {
-        await writeTo(dest, name, bytes || (await fileOf(p)));
-        await p.dir.removeEntry(p.name);
+        const name2 = await freeName(dest, name); // re-check right before writing
+        const data = bytes || (await fileOf(p));
+        const fh = await writeTo(dest, name2, data);
+        // only delete the original once the copy is really there, at full size
+        const written = await fh.getFile();
+        const want = data.byteLength ?? data.size;
+        if (written.size !== want) throw new Error('Copy came out the wrong size; original kept');
+        await removeOriginal(p);
+        name = name2;
       }
     }
-    if (sidecar) await writeTo(dest, splitExt(name)[0] + '.xmp', sidecar);
+    if (sidecar) {
+      try { await writeSidecar(dest, name, sidecar); }
+      catch (e) { warn = `filed, but its .xmp sidecar wasn’t written (${e.message})`; }
+    }
   }
+  return warn;
 }
 
 // ------------------------------------------------------------ pCloud
@@ -224,8 +275,15 @@ function cloudUploader() {
       const id = await folderFor(segs);
       const name = await free(id, p.name);
       const blob = bytes ? new Blob([bytes], { type: p.type || 'image/jpeg' }) : await fileOf(p);
-      await pcloud.upload(id, name, blob, p.mtime);
-      if (sidecar) await pcloud.upload(id, splitExt(name)[0] + '.xmp', new Blob([sidecar], { type: 'application/rdf+xml' }));
+      const up = await pcloud.upload(id, name, blob, p.mtime);
+      const got = up?.metadata?.[0]?.size;
+      // the original may be removed after this: make sure pCloud really has all of it
+      if (got !== blob.size) throw new Error(`pCloud stored ${got ?? 'no'} bytes of ${blob.size}; original kept`);
+      if (sidecar) {
+        const set = names.get(id);
+        const n = sidecarCandidates(name).find((c) => !set.has(c.toLowerCase()));
+        if (n) { set.add(n.toLowerCase()); await pcloud.upload(id, n, new Blob([sidecar], { type: 'application/rdf+xml' })); }
+      }
     },
   };
 }
@@ -256,8 +314,13 @@ function pcloudWriter() {
     set.add(n.toLowerCase());
     return n;
   }
-  const uploadSidecar = (folderId, name, sidecar) =>
-    pcloud.upload(folderId, splitExt(name)[0] + '.xmp', new Blob([sidecar], { type: 'application/rdf+xml' }));
+  async function uploadSidecar(folderId, name, sidecar) {
+    const set = await namesIn(folderId);
+    const n = sidecarCandidates(name).find((c) => !set.has(c.toLowerCase()));
+    if (!n) throw new Error('No free name for the .xmp sidecar');
+    set.add(n.toLowerCase());
+    return pcloud.upload(folderId, n, new Blob([sidecar], { type: 'application/rdf+xml' }));
+  }
 
   return {
     async file(p, dests, bytes, sidecar) {

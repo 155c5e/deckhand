@@ -65,19 +65,18 @@ export function load() {
     const raw = localStorage.getItem(KEY);
     if (raw) {
       const s = JSON.parse(raw);
-      if (s.tree) state.tree = s.tree;
-      if (s.assign) state.assign = s.assign;
-      if (Array.isArray(s.tagList)) state.tagList = s.tagList;
-      if (s.photoTags) state.photoTags = s.photoTags;
+      // checked like an imported session, in case a bad file got saved by an older version
+      try { if (s.tree) state.tree = cleanTree(s.tree); } catch { console.warn('saved piles were damaged; starting fresh'); state.tree = null; }
+      if (state.tree) state.assign = cleanAssign(s.assign, state.tree.nodes);
+      state.tagList = cleanTagList(s.tagList) || state.tagList;
+      state.photoTags = cleanTagMap(s.photoTags);
       Object.assign(state.settings, s.settings || {});
       Object.assign(state.pcloud, s.pcloud || {});
       state.source = s.source || null;
       state.savedAt = s.savedAt || 0;
     }
   } catch (e) { console.warn('state load failed', e); }
-  if (!state.tree || !state.tree.nodes[state.tree.root]) freshTree();
-  // older saves stored a single pile id per photo
-  for (const [k, v] of Object.entries(state.assign)) if (typeof v === 'string') state.assign[k] = [v];
+  if (!state.tree || !state.tree.nodes[state.tree.root]) { freshTree(); state.assign = {}; }
   for (const t of Object.values(QUICK)) if (!state.tagList.includes(t)) state.tagList.push(t);
 }
 
@@ -108,15 +107,72 @@ export function exportSession() {
   };
 }
 
+// ---------- validating saved / imported data ----------
+// Session files can come from another device or a shared pCloud folder, so nothing in them is
+// trusted: the tree is rebuilt node by node (no cycles, no odd ids, paths cleaned the same way the
+// editor cleans them), and every list is checked before anything replaces the current state.
+
+const isObj = (o) => !!o && typeof o === 'object' && !Array.isArray(o);
+const plainKey = (k) => typeof k === 'string' && k.length > 0 && k.length < 4000 && !(k in Object.prototype);
+const okId = (id) => typeof id === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(id) && !(id in Object.prototype);
+const cleanName = (v, fb) => String(v ?? '').replace(/[\u0000-\u001f;|]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) || fb;
+
+export function cleanTree(t) {
+  if (!isObj(t) || !isObj(t.nodes) || !okId(t.root) || !Object.hasOwn(t.nodes, t.root)) throw new Error('bad tree');
+  const src = t.nodes;
+  const nodes = {};
+  let count = 0;
+  (function walk(id, parent, side, depth) {
+    if (!okId(id) || !Object.hasOwn(src, id) || Object.hasOwn(nodes, id) || depth > 64 || ++count > 2000) throw new Error('bad tree');
+    const n = src[id];
+    if (!isObj(n)) throw new Error('bad tree');
+    const out = { id, name: cleanName(n.name, side === 'root' ? 'Photo box' : 'Pile'), parent, side, yes: null, rest: null };
+    applyOut(out, { out: n.out, folderMode: n.folderMode, folderPath: typeof n.folderPath === 'string' ? n.folderPath : '', cloud: n.cloud === true });
+    nodes[id] = out;
+    if (Array.isArray(n.kids) && n.kids.length >= 2) {
+      out.kids = [];
+      for (const k of n.kids) { walk(k, id, 'pick', depth + 1); out.kids.push(k); }
+    } else if (n.yes != null && n.rest != null) {
+      walk(n.yes, id, 'yes', depth + 1); walk(n.rest, id, 'rest', depth + 1);
+      out.yes = n.yes; out.rest = n.rest;
+    }
+  })(t.root, null, 'root', 0);
+  return { root: t.root, nodes };
+}
+
+function cleanAssign(a, nodes) {
+  const out = {};
+  if (!isObj(a)) return out;
+  for (const [k, v] of Object.entries(a)) {
+    if (!plainKey(k)) continue;
+    const ids = (typeof v === 'string' ? [v] : Array.isArray(v) ? v : []).filter((id) => okId(id) && Object.hasOwn(nodes, id));
+    if (ids.length) out[k] = [...new Set(ids)];
+  }
+  return out;
+}
+function cleanTagMap(m) {
+  const out = {};
+  if (!isObj(m)) return out;
+  for (const [k, v] of Object.entries(m)) {
+    if (!plainKey(k) || !Array.isArray(v)) continue;
+    const tags = [...new Set(v.filter((t) => typeof t === 'string').map(cleanTag).filter(Boolean))].slice(0, 100);
+    if (tags.length) out[k] = tags;
+  }
+  return out;
+}
+const cleanTagList = (l) => (Array.isArray(l) ? [...new Set(l.filter((t) => typeof t === 'string').map(cleanTag).filter(Boolean))].slice(0, 300) : null);
+
 export function importSession(obj) {
-  if (!obj || obj.app !== 'deckhand' || !obj.tree?.nodes?.[obj.tree.root]) throw new Error('That isn’t a Deckhand session file.');
-  state.tree = obj.tree;
-  state.assign = {};
-  for (const [k, v] of Object.entries(obj.assign || {})) state.assign[k] = typeof v === 'string' ? [v] : v;
-  state.photoTags = obj.photoTags || {};
-  if (Array.isArray(obj.tagList)) state.tagList = obj.tagList;
+  if (!isObj(obj) || obj.app !== 'deckhand') throw new Error('That isn’t a Deckhand session file.');
+  let tree;
+  try { tree = cleanTree(obj.tree); } catch { throw new Error('That session file is damaged (its piles don’t add up), so it wasn’t loaded.'); }
+  // everything checked: now replace
+  state.tree = tree;
+  state.assign = cleanAssign(obj.assign, tree.nodes);
+  state.photoTags = cleanTagMap(obj.photoTags);
+  state.tagList = cleanTagList(obj.tagList) || state.tagList;
   for (const t of Object.values(QUICK)) if (!state.tagList.includes(t)) state.tagList.push(t);
-  state.savedAt = obj.savedAt || Date.now();
+  state.savedAt = Number.isFinite(obj.savedAt) ? obj.savedAt : Date.now();
   for (const p of photos) {
     const valid = (state.assign[p.key] || []).filter((id) => state.tree.nodes[id]);
     state.assign[p.key] = valid.length ? valid : [rootId()];
@@ -158,7 +214,7 @@ function applyOut(n, cfg) {
 export function cleanPath(p, keepLead = false) {
   if (!p) return '';
   const lead = keepLead && /^\s*\//.test(p);
-  const segs = String(p).split('/').map((x) => x.trim()).filter(Boolean).map(safeName);
+  const segs = String(p).split(/[\\/]/).map((x) => x.trim()).filter((x) => x && !/^\.+$/.test(x)).map(safeName);
   return segs.length ? (lead ? '/' : '') + segs.join('/') : '';
 }
 
