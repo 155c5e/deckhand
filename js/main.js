@@ -9,6 +9,7 @@ import { sheet, toast, icon, confirmBox, withBusy } from './dialogs.js';
 import { connectPcloud as connectUi, browsePcloud } from './pcloudui.js';
 import { plan, run, target, isFiling } from './apply.js';
 import { saveProgress, downloadSession, loadSessionFile, offerPcloudSession, savedLabel } from './session.js';
+import { loadDbTags, dbWhereText, hasPending, listBackups, restoreBackup, DB_NAME, BACKUP_DIR, SLOTS } from './tagdb.js';
 
 store.load();
 
@@ -58,8 +59,9 @@ async function useLoaded(list, source) {
   state.source = source;
   store.setPhotos(list);
   const pend = store.totalPending();
-  if (!list.length) toast('No photos found there', { error: true });
-  else toast(`${plural(list.length, 'photo')} on the desk${pend ? ` · ${pend} to sort` : ''}`);
+  if (!list.length) { toast('No photos found there', { error: true }); return; }
+  const fromDb = await loadDbTags();
+  toast(`${plural(list.length, 'photo')} on the desk${pend ? ` · ${pend} to sort` : ''}${fromDb ? ` · tags for ${fromDb} from the tag database` : ''}`);
 }
 
 
@@ -134,7 +136,7 @@ async function reloadPcloud(quiet) {
   if (!pcloud.ok) return connectPcloud();
   try {
     const r = await withBusy('Fetching photo list from pCloud…', () => pcloud.loadPhotos(src.folderId, state.settings.recursive));
-    useLoaded(r.photos, { type: 'pcloud', folderId: src.folderId, path: src.path || r.path });
+    await useLoaded(r.photos, { type: 'pcloud', folderId: src.folderId, path: src.path || r.path });
     offerPcloudSession(r.session);
   } catch (e) {
     toast(`pCloud: ${e.message}`, { error: true });
@@ -149,7 +151,8 @@ function openApply() {
   const tgt = target();
   const base = el('input', { type: 'text', value: state.settings.baseFolder, placeholder: '(none)' });
   const moveCb = el('input', { type: 'checkbox', checked: state.settings.moveFiles });
-  const tagCb = el('input', { type: 'checkbox', checked: state.settings.writeTags });
+  const dbCb = el('input', { type: 'checkbox', checked: state.settings.dbTags });
+  const tagCb = el('input', { type: 'checkbox', checked: state.settings.embedTags });
   const nestCb = el('input', { type: 'checkbox', checked: state.settings.nested });
   const kwCb = el('input', { type: 'checkbox', checked: state.settings.tagFolders });
   let zipMode = 'zip';
@@ -166,9 +169,10 @@ function openApply() {
   const tagNote = el('p.tag-warn');
   const drawTagNote = () => {
     const warn = [];
-    if (pl.tagPiled && !tagCb.checked) warn.push(`🏷 ${plural(pl.tagPiled, 'photo is', 'photos are')} in tag piles. Without “Write tags” that sorting isn’t saved into the files at all.`);
-    else if (pl.tagged && !tagCb.checked) warn.push(`🏷 ${plural(pl.tagged, 'photo has', 'photos have')} tags. Tick “Write tags” to save them into the files, or they stay only in this app.`);
-    if (!moveCb.checked && !tagCb.checked) warn.push('Pick at least one: move or write tags.');
+    const saved = dbCb.checked || tagCb.checked;
+    if (pl.tagPiled && !saved) warn.push(`🏷 ${plural(pl.tagPiled, 'photo is', 'photos are')} in tag piles. Without “Save tags” that sorting isn’t saved anywhere outside this app.`);
+    else if (pl.tagged && !saved) warn.push(`🏷 ${plural(pl.tagged, 'photo has', 'photos have')} tags. Tick “Save tags” to keep them, or they stay only in this app.`);
+    if (!moveCb.checked && !saved) warn.push('Pick at least one: move or save tags.');
     if (pl.cloud && moveCb.checked && !pcloud.ok) warn.push(`☁ ${plural(pl.cloud, 'photo goes', 'photos go')} to a pCloud folder. Connect pCloud first (button below).`);
     tagNote.textContent = warn.join(' ');
     tagNote.hidden = !tagNote.textContent;
@@ -178,27 +182,28 @@ function openApply() {
     drawTagNote();
     state.settings.baseFolder = base.value.trim();
     state.settings.moveFiles = moveCb.checked;
-    state.settings.writeTags = tagCb.checked;
+    state.settings.dbTags = dbCb.checked;
+    state.settings.embedTags = tagCb.checked;
     state.settings.nested = nestCb.checked;
     state.settings.tagFolders = kwCb.checked;
-    kwRow.hidden = !tagCb.checked;
+    kwRow.hidden = !dbCb.checked && !tagCb.checked;
     store.save();
     drawFolders();
     s.setActions(actions());
   };
-  [base, moveCb, tagCb, nestCb, kwCb].forEach((i) => i.addEventListener('input', sync));
-  const kwRow = el('label.check.sub', { hidden: !tagCb.checked }, kwCb, el('span', el('b', 'Also add folder-pile names as keywords'), el('small', 'e.g. a photo in Main/Family also gets “Main” and “Family”. Tag piles and your own tags are always written.')));
+  [base, moveCb, dbCb, tagCb, nestCb, kwCb].forEach((i) => i.addEventListener('input', sync));
+  const kwRow = el('label.check.sub', { hidden: !dbCb.checked && !tagCb.checked }, kwCb, el('span', el('b', 'Also add folder-pile names as tags'), el('small', 'e.g. a photo in Main/Family also gets “Main” and “Family”. Tag piles and your own tags are always saved.')));
 
   const where = {
-    pcloud: `Folders are created in pCloud under ${state.source?.path || '/'}${state.source?.path === '/' ? '' : '/'}…  Files are moved, not copied. Tagged files are re-uploaded with the same name and date (pCloud keeps the previous version).`,
-    folder: `Files are moved inside “${state.source?.label}”. Tags are written into the files in place.`,
-    zip: 'Your browser can’t change files on this device, so you’ll get a ZIP containing the folders (and/or tagged copies). Unzip it wherever you like.',
+    pcloud: `Folders are created in pCloud under ${state.source?.path || '/'}${state.source?.path === '/' ? '' : '/'}…  Files are moved, not copied.`,
+    folder: `Files are moved inside “${state.source?.label}”.`,
+    zip: 'Your browser can’t change files on this device, so you’ll get a ZIP containing the folders. Unzip it wherever you like.',
   }[tgt];
 
   const cloudNote = pl.cloud ? el('div',
     el('p.muted', `☁ ${plural(pl.cloud, 'photo is', 'photos are')} in piles set to a pCloud folder. ${{
-      folder: 'They’re uploaded to pCloud (with their tags) and then removed from this folder.',
-      zip: 'They’re uploaded to pCloud (with their tags) and left out of the ZIP. The photos on this device aren’t touched.',
+      folder: 'They’re uploaded to pCloud and then removed from this folder.',
+      zip: 'They’re uploaded to pCloud and left out of the ZIP. The photos on this device aren’t touched.',
     }[tgt] || ''}`),
     pcloud.ok ? null : el('button.btn.small', { onclick: () => { s.close(); connectUi(() => openApply()); } }, icon('cloud'), 'Connect pCloud')) : null;
   const zipChoice = tgt === 'zip' && local.canPickDirectory ? el('div',
@@ -211,8 +216,11 @@ function openApply() {
     tagNote,
     el('h4', 'What to do'),
     el('label.check', moveCb, el('span', el('b', 'Move into folders'), el('small', 'Folder piles go to their folder (set per pile on the desk: ⋯ → Name, folder or tag).'))),
-    el('label.check', tagCb, el('span', el('b', 'Write tags into the files'), el('small', 'Tag piles, ♥ favourite, NSFW and your tags (needs-editing, wrong-date…) become keywords (EXIF XPKeywords + XMP). Windows Explorer, Lightroom, digiKam and others can search and filter by them. Formats that can’t hold tags (HEIC, WebP…) get a .xmp sidecar.'))),
+    el('label.check', dbCb, el('span', el('b', 'Save tags in the tag database'), el('small', `Tag piles, ♥ favourite, NSFW and your tags go into one file, ${DB_NAME}, ${dbWhereText()}. Your photos aren’t changed. The previous version is kept as a backup (the last ${SLOTS}).`))),
     kwRow,
+    el('details.adv', tagCb.checked ? { open: true } : {},
+      el('summary', 'Advanced'),
+      el('label.check', tagCb, el('span', el('b', 'Also write tags into the photo files'), el('small', 'Changes the files themselves: keywords go into EXIF/XMP so Windows Explorer, Lightroom, digiKam… can search them. HEIC, WebP… get a .xmp sidecar. Off unless you need it.')))),
     el('h4', 'Folders'),
     el('label.field', el('span', 'Sub-folder piles go inside'), base),
     el('label.check', nestCb, el('span', el('b', 'Nested folders'), el('small', 'Main/Family instead of just Family. Custom folder paths are used exactly as typed.'))),
@@ -224,7 +232,7 @@ function openApply() {
 
   const actions = () => [
     { label: 'Cancel' },
-    { label: 'File them away', primary: true, icon: 'folder', disabled: !plan({ tags: tagCb.checked, tagFolders: kwCb.checked }).items.length || (!moveCb.checked && !tagCb.checked) || (tgt !== 'pcloud' && pl.cloud > 0 && moveCb.checked && !pcloud.ok), onClick: () => go() },
+    { label: 'File them away', primary: true, icon: 'folder', disabled: !plan({ embed: tagCb.checked, tagFolders: kwCb.checked }).items.length || (!moveCb.checked && !tagCb.checked && !dbCb.checked) || (tgt !== 'pcloud' && pl.cloud > 0 && moveCb.checked && !pcloud.ok), onClick: () => go() },
   ];
   const s = sheet({ title: 'File them away', body, actions: actions() });
   drawFolders();
@@ -238,13 +246,13 @@ function openApply() {
     return false;
   }
   async function start() {
-    const opts = { move: moveCb.checked, tags: tagCb.checked, tagFolders: kwCb.checked, dest: tgt === 'zip' ? zipMode : tgt };
+    const opts = { move: moveCb.checked, db: dbCb.checked, embed: tagCb.checked, tagFolders: kwCb.checked, dest: tgt === 'zip' ? zipMode : tgt };
     if (opts.dest === 'copyto') {
       try { opts.destDir = await window.showDirectoryPicker({ id: 'deckhand-out', mode: 'readwrite' }); }
       catch { return; }
     }
-    if (opts.dest === 'folder' && opts.tags && !opts.move) {
-      const ok = await confirmBox({ title: 'Write tags into the originals?', text: 'The files are changed in place. Their “modified” date will change to today (the photo’s own capture date inside the file is kept).', ok: 'Write tags' });
+    if ((opts.dest === 'folder' || opts.dest === 'pcloud') && opts.embed) {
+      const ok = await confirmBox({ title: 'Write tags into the photo files?', text: opts.dest === 'pcloud' ? 'Each tagged photo is re-uploaded with the tags inside (pCloud keeps the previous version). The tag database is enough for Deckhand; this is only for other apps.' : 'The files are changed in place and their “modified” date changes to today (the capture date inside is kept). The tag database is enough for Deckhand; this is only for other apps.', ok: 'Write into files' });
       if (!ok) return;
     }
     s.close();
@@ -260,7 +268,7 @@ async function progress(opts) {
   const meter = el('i');
   const line = el('p.muted', 'Starting…');
   const s = sheet({
-    title: opts.move || opts.dest === 'copyto' ? 'Filing…' : 'Tagging…', body: el('div', el('div.meter', meter), line), dismissable: false,
+    title: opts.move || opts.dest === 'copyto' ? 'Filing…' : 'Saving tags…', body: el('div', el('div.meter', meter), line), dismissable: false,
     actions: [{ label: 'Stop', onClick: () => { stop = true; line.textContent = 'Stopping after this file…'; return false; } }],
   });
   let res;
@@ -284,6 +292,13 @@ async function progress(opts) {
 function done(res) {
   const body = el('div',
     el('p.hand', `${plural(res.done, 'photo')} done.${res.uploaded ? ` ${plural(res.uploaded, 'photo')} uploaded to pCloud.` : ''}${res.sidecars ? ` ${plural(res.sidecars, 'sidecar .xmp file')} written for formats that can’t hold tags.` : ''}`));
+  if (res.db) {
+    body.append(el('p.muted', `🏷 Tag database saved ${dbWhereText(res.db.where)}: ${plural(res.db.files, 'photo')} with tags.${res.db.backedUp ? ' The previous version was kept as a backup.' : ''}`));
+    if (res.db.note) body.append(el('p.tag-warn', res.db.note));
+  }
+  if (res.dbError) {
+    body.append(el('p.tag-warn', `🏷 The tag database couldn’t be saved: ${res.dbError}. Your tags are kept in the app and saved next time (or Settings → Tag database → Save tags now).`));
+  }
   if (res.failed.length) {
     body.append(el('h4', `${res.failed.length} didn’t work`), el('div.log', res.failed.map((f) => el('div', `${f.name}: ${f.error}`))));
   }
@@ -297,10 +312,43 @@ function done(res) {
     setTimeout(() => a.click(), 300);
   }
   if (res.filedKeys.length) body.append(el('p.muted', 'Filed photos were taken off the desk. Your piles stay set up for next time.'));
-  sheet({ title: res.failed.length ? 'Finished, with problems' : 'All filed away', body, actions: acts });
+  sheet({ title: res.failed.length || res.dbError ? 'Finished, with problems' : 'All filed away', body, actions: acts });
 }
 
 // ---------------------------------------------------------------- settings
+
+function closeSheetOf(e) { e.target.closest('.sheet')?.querySelector('button.x')?.click(); }
+
+/** Write the tag database for the photos on the desk without moving anything. */
+function saveTagsNow() {
+  if (!photos.length && !hasPending()) { toast('No photos on the desk', { error: true }); return; }
+  progress({ move: false, db: true, embed: false, tagFolders: state.settings.tagFolders, dest: target() });
+}
+
+async function openBackups() {
+  let info;
+  try { info = await withBusy('Looking for backups…', () => listBackups()); } catch (e) { toast(e.message, { error: true }); return; }
+  const when = (ms) => new Date(ms).toLocaleString();
+  const rows = info.backups.length ? info.backups.map((b) => el('li',
+    el('span', el('b', when(b.modified)), el('small', b.files == null ? ' · can’t be read' : ` · ${plural(b.files, 'photo')}`)),
+    b.files == null ? el('span') : el('button.btn.small', { onclick: async () => {
+      const ok = await confirmBox({ title: 'Restore this backup?', text: `The tag database goes back to how it was on ${when(b.modified)} (${plural(b.files, 'photo')}). The current one is backed up first, so you can undo this.`, ok: 'Restore' });
+      if (!ok) return;
+      try {
+        await withBusy('Restoring…', () => restoreBackup(b.text));
+        const n = await loadDbTags({ quiet: false, replace: true });
+        s.close();
+        toast(`Backup restored${n ? ` · tags for ${plural(n, 'photo')} on the desk updated` : ''}`);
+      } catch (e) { toast(e.message, { error: true }); }
+    } }, 'Restore'))) : [el('li.muted', el('span', 'No backups yet. One is made every time the database is saved over.'))];
+  const s = sheet({
+    title: 'Tag database backups',
+    body: el('div',
+      el('p.muted', info.current ? `Current database: ${info.current.files == null ? 'can’t be read' : plural(info.current.files, 'photo')}. Backups (newest first, up to ${SLOTS}) are in “${BACKUP_DIR}” ${dbWhereText(info.where)}.` : `No tag database ${dbWhereText(info.where)} yet.`),
+      el('ul.folder-list.backups', rows)),
+    actions: [{ label: 'Close' }],
+  });
+}
 
 function openSettings() {
   const cb = (key, title, sub) => el('label.check',
@@ -321,6 +369,18 @@ function openSettings() {
         el('button.btn.small', { onclick: () => saveProgress() }, icon('save'), 'Save now'),
         el('button.btn.small', { onclick: () => downloadSession() }, icon('download'), 'Download session file'),
         el('button.btn.small', { onclick: () => loadSessionFile() }, icon('refresh'), 'Load session file')),
+      el('h4', 'Tag database'),
+      el('p.muted', `Tags are kept in ${DB_NAME} ${dbWhereText()}, with the last ${SLOTS} versions in “${BACKUP_DIR}”. Your photo files aren’t changed. ${state.dbWrittenAt ? `Last saved ${new Date(state.dbWrittenAt).toLocaleString()}.` : 'Not saved yet.'}`),
+      hasPending() ? el('p.tag-warn', `🏷 Some tag changes haven’t reached the database yet (${Object.keys(state.dbPending.set || {}).length + (state.dbPending.remove || []).length}). They’re saved with the next “Save tags now” or File away.`) : null,
+      el('div.src-actions',
+        el('button.btn.small', { onclick: (e) => { closeSheetOf(e); saveTagsNow(); } }, icon('save'), 'Save tags now'),
+        el('button.btn.small', { onclick: async () => {
+          try {
+            const n = await withBusy('Reading tag database…', () => loadDbTags({ quiet: false }));
+            toast(n ? `Tags for ${plural(n, 'photo')} loaded` : 'Nothing new: photos you’ve tagged here keep their tags');
+          } catch (e) { toast(e.message, { error: true }); }
+        } }, icon('refresh'), 'Load tags from database'),
+        el('button.btn.small', { onclick: () => openBackups() }, icon('folder'), 'Backups…')),
       el('h4', 'Gestures'),
       el('p.muted', 'Two-way piles: swipe right → named pile, left → the rest. Several piles: tap a tray or drag the print onto it; turn on “Several” to pick more than one. Everywhere: swipe up → later, tap → view big, ♥ → favourite, 18+ → NSFW, tag button → more tags. Keyboard: ← → ↑, 1–9 for trays, S for Several, H for ♥, N for NSFW, T for tags, Z to undo, Space to view, Ctrl+S to save.'),
       el('h4', 'pCloud'),

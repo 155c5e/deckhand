@@ -1,10 +1,10 @@
 // Offline app shell. Bump VERSION when files change.
-const VERSION = 'deckhand-v6';
+const VERSION = 'deckhand-v7';
 const FONTS = 'deckhand-fonts'; // kept across versions
 const SHELL = [
   './', 'index.html', 'styles.css', 'manifest.webmanifest',
   'js/main.js', 'js/util.js', 'js/store.js', 'js/sources.js', 'js/meta.js', 'js/zip.js',
-  'js/apply.js', 'js/deck.js', 'js/desk.js', 'js/dialogs.js', 'js/tags.js', 'js/branch.js', 'js/session.js', 'js/viewer.js', 'js/pcloudui.js',
+  'js/apply.js', 'js/deck.js', 'js/desk.js', 'js/dialogs.js', 'js/tags.js', 'js/branch.js', 'js/session.js', 'js/viewer.js', 'js/pcloudui.js', 'js/tagdb.js',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png',
 ];
 

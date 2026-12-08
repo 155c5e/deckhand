@@ -4,6 +4,7 @@ import { el, fmtDate } from './util.js';
 import { state, saveNow, exportSession, importSession, emit } from './store.js';
 import { pcloud } from './sources.js';
 import { toast, confirmBox } from './dialogs.js';
+import { loadDbTags } from './tagdb.js';
 
 const time = (ms) => new Date(ms).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
 export const savedLabel = () => (state.savedAt ? `Saved ${sameDay(state.savedAt) ? time(state.savedAt) : fmtDate(state.savedAt)}` : 'Not saved yet');
@@ -55,6 +56,7 @@ export function loadSessionFile() {
       const ok = await confirmBox({ title: 'Load this session?', text: `Saved ${fmtDate(obj.savedAt)} ${time(obj.savedAt)}. Your current piles and sorting are replaced by it. No files are changed.${other}`, ok: 'Load session' });
       if (!ok) return;
       importSession(obj);
+      await loadDbTags();
       toast('Session loaded');
     } catch (e) { toast(e.message || 'Couldn’t read that file', { error: true }); }
   };
@@ -73,6 +75,6 @@ export async function offerPcloudSession(sess) {
       text: `This pCloud folder has a session saved ${fmtDate(obj.savedAt)} at ${time(obj.savedAt)}, newer than the one on this device. Load it?`,
       ok: 'Resume it',
     });
-    if (ok) { importSession(obj); toast('Session resumed'); }
+    if (ok) { importSession(obj); await loadDbTags(); toast('Session resumed'); }
   } catch (e) { console.warn('session read failed', e); }
 }

@@ -1,9 +1,12 @@
-// "File them away": move photos into folders and/or write tags, for every kind of source.
+// "File them away": move photos into folders and save their tags, for every kind of source.
 // A photo that sits in several piles is moved into the first folder and copied into the others.
+// Tags go into the tag database (tagdb.js); writing them into the photo files themselves is an
+// opt-in extra ("embed").
 
 import { state, photos, placesOf, tagsOf, folderOf, keywordsOf, cleanTag } from './store.js';
 import { pcloud, local, fileOf, readBytes } from './sources.js';
 import { writeTags, xmpPacket } from './meta.js';
+import { writeDb, zipDbText, dbWhere, DB_NAME, deviceKey, isKnown, knownKey, forgetKnown, hasPending } from './tagdb.js';
 import { Zip } from './zip.js';
 import { safeName, splitExt, crc32 } from './util.js';
 
@@ -34,9 +37,9 @@ function keywords(places, extras, withFolders) {
   return { flat: [...flat], hier: [...hier] };
 }
 
-/** What would happen, without doing anything. opts: { tags, tagFolders } (default: from settings) */
+/** What would happen, without doing anything. opts: { embed, tagFolders } (default: from settings) */
 export function plan(opts = {}) {
-  const writeKw = opts.tags ?? state.settings.writeTags;
+  const embed = opts.embed ?? state.settings.embedTags;
   const withFolders = opts.tagFolders ?? state.settings.tagFolders;
   const items = [];
   let untouched = 0, copies = 0, tagged = 0, tagPiled = 0, cloud = 0;
@@ -61,7 +64,8 @@ export function plan(opts = {}) {
     if (dests.some((d) => d.from === 'cloud')) cloud++;
     if (extras.length) tagged++;
     if (hasRequired) tagPiled++;
-    items.push({ p, dests, tags: writeKw && tags.flat.length ? tags : null });
+    const kw = tags.flat.length ? tags : null;
+    items.push({ p, dests, kw, tags: embed ? kw : null });
     for (const d of dests) { const f = destLabel(d); folders.set(f, (folders.get(f) || 0) + 1); }
   }
   return { items, untouched, folders, copies, tagged, tagPiled, cloud };
@@ -75,8 +79,8 @@ export function target() {
 }
 
 /**
- * opts: { move, tags, dest: 'pcloud'|'folder'|'copyto'|'zip', destDir?, onProgress(i,n,name), shouldStop() }
- * returns { done, failed:[{name,error}], filedKeys:[], zip?:Blob, sidecars }
+ * opts: { move, db, embed, tagFolders, dest: 'pcloud'|'folder'|'copyto'|'zip', destDir?, onProgress(i,n,name), shouldStop() }
+ * returns { done, failed:[{name,error}], filedKeys:[], zip?:Blob, sidecars, uploaded, db?:{files,where,backedUp,note}, dbError? }
  */
 let running = false;
 export const isFiling = () => running;
@@ -90,60 +94,93 @@ export async function run(opts) {
 
 async function runOnce(opts) {
   const into = opts.move || opts.dest === 'copyto';
-  // Only photos that will actually change: going into a folder, or getting keywords.
-  const items = plan({ tags: opts.tags, tagFolders: opts.tagFolders }).items
-    .filter((it) => (into && it.dests.length) || it.tags);
-  const res = { done: 0, failed: [], filedKeys: [], sidecars: 0, zip: null, uploaded: 0 };
+  const useDb = opts.db ?? state.settings.dbTags;
+  const all = plan({ embed: opts.embed, tagFolders: opts.tagFolders }).items;
+  // Only photos that will actually change: going into a folder, getting keywords in the file,
+  // or getting an entry in the tag database (that one doesn't touch the photo at all).
+  const items = all.filter((it) => (into && it.dests.length) || it.tags || (useDb && it.kw));
+  const res = { done: 0, failed: [], filedKeys: [], sidecars: 0, zip: null, uploaded: 0, db: null, dbError: null };
   const zip = opts.dest === 'zip' ? new Zip() : null;
   const pc = opts.dest === 'pcloud' ? pcloudWriter() : null;
   const root = opts.dest === 'folder' ? local.dirHandle : opts.dest === 'copyto' ? opts.destDir : null;
   const up = pc ? null : cloudUploader();
+  const srcLabel = state.source?.label || 'device';
+  const here = (p) => ({ key: deviceKey(srcLabel, p.relPath), name: p.name, path: `${srcLabel}/${p.relPath}` });
+  const changes = { set: {}, remove: [] };
+  const moved = new Map(); // photo key -> its new db key, for photos that stay on the desk
 
   for (let i = 0; i < items.length; i++) {
     if (opts.shouldStop?.()) break;
-    const { p, tags } = items[i];
-    const all = into ? items[i].dests : [];
-    const toCloud = all.filter((d) => d.from === 'cloud');
-    const dests = all.filter((d) => d.from !== 'cloud');
+    const { p, tags, kw } = items[i];
+    const dAll = into ? items[i].dests : [];
+    const toCloud = dAll.filter((d) => d.from === 'cloud');
+    const dests = dAll.filter((d) => d.from !== 'cloud');
+    const touch = dAll.length > 0 || !!tags;
     opts.onProgress?.(i, items.length, p.name);
     try {
-      let bytes = null, sidecar = null;
-      if (tags) {
-        const buf = await readBytes(p);
-        bytes = writeTags(buf, tags);
-        if (!bytes) { sidecar = new TextEncoder().encode(xmpPacket(tags)); res.sidecars++; }
-      }
-
-      // Uploads into pCloud folders first: the original is only touched once they worked.
-      for (const d of toCloud) await up.file(p, d.segs, bytes, sidecar);
-      const cloudOnly = toCloud.length > 0 && !dests.length;
-
-      if (zip && cloudOnly) {
-        // nothing for the ZIP: this photo went to pCloud
-      } else if (zip) {
-        let data = bytes, crc;
-        if (!data) {
-          data = await fileOf(p);
-          crc = crc32(new Uint8Array(await data.arrayBuffer()));
+      const locs = [];   // where the photo (and its copies) ended up: {key, name, path}
+      if (!touch) {
+        locs.push(p.origin === 'pcloud' ? pcloudLoc(p.fileid, p.name, p.relPath) : here(p));
+      } else {
+        let bytes = null, sidecar = null;
+        if (tags) {
+          const buf = await readBytes(p);
+          bytes = writeTags(buf, tags);
+          if (!bytes) { sidecar = new TextEncoder().encode(xmpPacket(tags)); res.sidecars++; }
         }
-        for (const d of dests.length ? dests : [{ from: 'source', segs: [] }]) {
-          const dir = d.segs.length ? d.segs.join('/') + '/' : '';
-          zip.add(dir + p.name, data, p.mtime, crc);
-          if (sidecar) zip.add(dir + splitExt(p.name)[0] + '.xmp', sidecar, p.mtime);
+
+        // Uploads into pCloud folders first: the original is only touched once they worked.
+        for (const d of toCloud) locs.push(await up.file(p, d.segs, bytes, sidecar));
+        const cloudOnly = toCloud.length > 0 && !dests.length;
+
+        if (zip && cloudOnly) {
+          // nothing for the ZIP: this photo went to pCloud
+          locs.push(here(p));
+        } else if (zip) {
+          let data = bytes, crc;
+          if (!data) {
+            data = await fileOf(p);
+            crc = crc32(new Uint8Array(await data.arrayBuffer()));
+          }
+          locs.push(here(p));
+          for (const d of dests.length ? dests : [{ from: 'source', segs: [] }]) {
+            const dir = d.segs.length ? d.segs.join('/') + '/' : '';
+            zip.add(dir + p.name, data, p.mtime, crc);
+            if (sidecar) zip.add(dir + splitExt(p.name)[0] + '.xmp', sidecar, p.mtime);
+            locs.push({ key: deviceKey('ZIP', dir + p.name), name: p.name, path: `ZIP/${dir}${p.name}` });
+          }
+        } else if (pc) {
+          locs.push(...(await pc.file(p, opts.move ? dests : [], bytes, sidecar)));
+          if (opts.move && dests.length) res.filedKeys.push(p.key);
+        } else if (root && cloudOnly) {
+          // moved to pCloud: take it out of the device folder (a copy-to run leaves originals alone)
+          if (opts.dest === 'folder' && opts.move) { await removeOriginal(p); res.filedKeys.push(p.key); }
+          else locs.push(here(p));
+        } else if (root) {
+          const mode = opts.dest === 'copyto' ? 'copy' : opts.move && dests.length ? 'move' : 'inplace';
+          const r = await localFile(p, root, dests.map((d) => d.segs), bytes, sidecar, mode);
+          if (mode === 'copy') locs.push(here(p));
+          const lbl = mode === 'copy' ? root.name : srcLabel;
+          for (const rel of r.paths) locs.push({ key: deviceKey(lbl, rel), name: rel.split('/').pop(), path: `${lbl}/${rel}` });
+          if (mode === 'move') res.filedKeys.push(p.key);
+          if (r.warn) res.failed.push({ name: p.relPath || p.name, error: r.warn });
         }
-      } else if (pc) {
-        await pc.file(p, opts.move ? dests : [], bytes, sidecar);
-        if (opts.move && dests.length) res.filedKeys.push(p.key);
-      } else if (root && cloudOnly) {
-        // moved to pCloud: take it out of the device folder (a copy-to run leaves originals alone)
-        if (opts.dest === 'folder' && opts.move) { await removeOriginal(p); res.filedKeys.push(p.key); }
-      } else if (root) {
-        const mode = opts.dest === 'copyto' ? 'copy' : opts.move && dests.length ? 'move' : 'inplace';
-        const warn = await localFile(p, root, dests.map((d) => d.segs), bytes, sidecar, mode);
-        if (mode === 'move') res.filedKeys.push(p.key);
-        if (warn) res.failed.push({ name: p.relPath || p.name, error: warn });
+        if (toCloud.length) res.uploaded++;
       }
-      if (toCloud.length) res.uploaded++;
+      if (useDb) {
+        const keys = new Set();
+        for (const l of locs) {
+          if (keys.has(l.key)) continue;
+          keys.add(l.key);
+          if (kw) changes.set[l.key] = { name: l.name, path: l.path, tags: [...kw.flat] };
+        }
+        // its old entry, if the photo isn't there any more (moved, or re-uploaded as a new file)
+        const old = knownKey(p.key);
+        if (old && !keys.has(old) && !(old in changes.set)) changes.remove.push(old);
+        if (!kw) for (const k of keys) changes.remove.push(k);
+        const stays = locs.find((l) => l.stays) || locs[0];
+        if (stays && !res.filedKeys.includes(p.key)) moved.set(p.key, stays.key);
+      }
       res.done++;
     } catch (e) {
       console.error(p.name, e);
@@ -151,8 +188,33 @@ async function runOnce(opts) {
     }
   }
   opts.onProgress?.(items.length, items.length, '');
+
+  if (useDb) {
+    // photos that had tags in the database and now have none: take them out
+    const withKw = new Set(all.filter((it) => it.kw).map((it) => it.p.key));
+    for (const p of photos) if (isKnown(p.key) && !withKw.has(p.key)) changes.remove.push(knownKey(p.key));
+    // Written even after Stop, so the photos that were filed keep their tags.
+    if (zip && dbWhere() === 'zip') {
+      zip.add(DB_NAME, new TextEncoder().encode(zipDbText(changes)), Date.now());
+      res.db = { files: Object.keys(changes.set).length, where: 'zip', backedUp: false, note: '' };
+    } else if (Object.keys(changes.set).length || changes.remove.length || hasPending()) {
+      try {
+        res.db = await writeDb(changes, { dir: opts.dest === 'copyto' ? opts.destDir : null });
+        for (const [k, nk] of moved) forgetKnown(k, nk);
+        for (const p of photos) if (isKnown(p.key) && !withKw.has(p.key)) forgetKnown(p.key);
+      } catch (e) {
+        console.error('tag database', e);
+        res.dbError = e.message || String(e);
+      }
+    }
+  }
   if (zip && zip.count) res.zip = zip.blob();
   return res;
+}
+
+/** A database location for a pCloud file. */
+function pcloudLoc(fileid, name, path) {
+  return { key: `pcloud:${fileid}`, name, path: path.startsWith('/') ? path : `${(state.source?.path || '').replace(/\/$/, '')}/${path}` };
 }
 
 // ------------------------------------------------------------ device folders
@@ -205,14 +267,15 @@ async function removeOriginal(p) {
   await p.dir.removeEntry(p.name);
 }
 
-/** Returns a warning string if the photo was filed but its sidecar couldn't be written. */
+/** Returns { paths: where it ended up (from root), warn: set if a sidecar couldn't be written }. */
 async function localFile(p, root, dests, bytes, sidecar, mode) {
   if (mode === 'inplace') {
     if (bytes) { await writeTo(p.dir || root, p.name, bytes); p.file = null; }
     if (sidecar) await writeSidecar(p.dir || root, p.name, sidecar);
-    return null;
+    return { paths: [p.relPath], warn: null };
   }
   let warn = null;
+  const paths = [];
   const targets = dests.length ? dests : [[]];
   // Copies first (they need the original), the move into the first folder last.
   for (let i = targets.length - 1; i >= 0; i--) {
@@ -237,12 +300,13 @@ async function localFile(p, root, dests, bytes, sidecar, mode) {
         name = name2;
       }
     }
+    paths.unshift([...targets[i], name].join('/'));
     if (sidecar) {
       try { await writeSidecar(dest, name, sidecar); }
       catch (e) { warn = `filed, but its .xmp sidecar wasn’t written (${e.message})`; }
     }
   }
-  return warn;
+  return { paths, warn };
 }
 
 // ------------------------------------------------------------ pCloud
@@ -284,6 +348,7 @@ function cloudUploader() {
         const n = sidecarCandidates(name).find((c) => !set.has(c.toLowerCase()));
         if (n) { set.add(n.toLowerCase()); await pcloud.upload(id, n, new Blob([sidecar], { type: 'application/rdf+xml' })); }
       }
+      return pcloudLoc(up.metadata[0].fileid, name, '/' + [...segs, name].join('/'));
     },
   };
 }
@@ -322,7 +387,9 @@ function pcloudWriter() {
     return pcloud.upload(folderId, n, new Blob([sidecar], { type: 'application/rdf+xml' }));
   }
 
+  const pathOf = (d, name) => (d.from === 'root' ? '/' : '') + [...d.segs, name].join('/');
   return {
+    /** Returns the database locations of the photo and its copies. */
     async file(p, dests, bytes, sidecar) {
       let fileid = p.fileid;
       if (bytes) {
@@ -333,20 +400,24 @@ function pcloudWriter() {
       }
       if (!dests.length) {
         if (sidecar) await uploadSidecar(p.folderid, p.name, sidecar);
-        return;
+        return [{ ...pcloudLoc(fileid, p.name, p.relPath), stays: true }];
       }
+      const locs = [];
       // copies into the extra folders, then move into the first
       for (let i = 1; i < dests.length; i++) {
         const id = await folderFor(dests[i]);
         const name = await free(id, p.name);
-        await pcloud.copyFile(fileid, id, name);
+        const cp = await pcloud.copyFile(fileid, id, name);
+        if (cp?.metadata?.fileid) locs.push(pcloudLoc(cp.metadata.fileid, name, pathOf(dests[i], name)));
         if (sidecar) await uploadSidecar(id, name, sidecar);
       }
       const destId = await folderFor(dests[0]);
       const name = await free(destId, p.name);
       await pcloud.moveFile(fileid, destId, name);
       p.folderid = destId; p.name = name;
+      locs.unshift(pcloudLoc(fileid, name, pathOf(dests[0], name)));
       if (sidecar) await uploadSidecar(destId, name, sidecar);
+      return locs;
     },
   };
 }

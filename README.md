@@ -31,11 +31,11 @@ Every pile you make is either a **📁 folder** or a **🏷 tag**:
   On pCloud, start it with `/` to go from the top of your pCloud (`/Trips`).
 - **Folder → Choose in pCloud…**: browse your pCloud (connecting if needed, with *New folder
   here*) and pick the folder. This works even when the photos come from your device: when you
-  file away they're uploaded into that pCloud folder with their tags. With *Open a folder* they're
+  file away they're uploaded into that pCloud folder. With *Open a folder* they're
   then removed from the device folder (it's a move); with the ZIP option they're uploaded and left
   out of the ZIP, and the originals stay put.
 - **Tag**: the photo isn't moved for this pile (it stays in the parent pile's folder, or where it
-  is). The pile name is written into the file as a keyword instead.
+  is). The pile name is saved as a tag in the tag database instead.
 
 Set it when you split a pile, or change it later from the pile's **⋯ → Name, folder or tag…**
 
@@ -57,8 +57,8 @@ it). On a phone in portrait it's a short sheet, and the photo shrinks into the s
 it's always fully visible. The tags are:
 `needs-editing`, `wrong-date`, `favorite`, `duplicate`, `blurry`, `to-print`, `private`, plus any
 you add. Tags are separate from piles. They hang on the print while you sort, show up on the
-cork board on the desk (tap one to see its photos), and are written into the files as keywords
-when you file away with **Write tags**. Edit the list from the desk's cork board.
+cork board on the desk (tap one to see its photos), and are saved in the tag database when you
+file away (see below). Edit the list from the desk's cork board.
 
 ### Viewer: browse by tag
 
@@ -110,12 +110,39 @@ Nothing touches your photos until you press **File away**.
 
 ## Filing away
 
-**File away** can **move into folders**, **write tags**, or both. Tags written are: tag piles,
-♥ favourite, NSFW and your own tags. Tick *Also add folder-pile names as keywords* to tag folder
+**File away** can **move into folders**, **save tags**, or both. Tags saved are: tag piles,
+♥ favourite, NSFW and your own tags. Tick *Also add folder-pile names as tags* to tag folder
 piles too.
 
-Tags are written into the file without touching anything else. Camera data, dates and GPS
-are kept, and existing keywords are merged, not replaced:
+### The tag database
+
+Tags go into **one file, `deckhand-tags.json`**, not into your photos. The photo files are never
+opened for writing to tag them, so tagging can't damage them.
+
+- **Where:** at the top of your pCloud whenever pCloud is connected (also when the photos come
+  from your device). Without pCloud: in the folder you opened, or inside the ZIP.
+- **What's in it:** one entry per photo, by pCloud file id (`pcloud:12345`) or device path
+  (`device:Camera/IMG_0001.jpg`), with its name, full path and tags. It's plain, readable JSON.
+  Photos that are moved or copied by File away are recorded at their new place.
+- **Backups:** every time the database is saved, the previous version is first copied into
+  `deckhand-tags backups/` as `deckhand-tags backup 1.json` … `5.json` (a free slot, otherwise the
+  oldest one is reused), so the **last 5 versions** are always there. The new file is checked
+  before it's written. On pCloud, each overwrite also keeps pCloud's own file history.
+- **If it gets damaged** (unreadable), it is never written over: it's kept aside as
+  `deckhand-tags damaged <date>.json` in the backups folder and the newest good backup is used.
+- **Reading it back:** when you open photos, tags from the database are put on the photos you
+  haven't tagged in the app, so another device (or a fresh browser) picks them up.
+- **Settings → Tag database:** *Save tags now* (no files moved), *Load tags from database*, and
+  *Backups…* to restore one of the 5 (the current version is backed up first, so a restore can be
+  undone too).
+- If saving fails (offline, say), the changes are kept in the app and saved next time.
+
+### Writing tags into the files (advanced, off by default)
+
+Under **Advanced** there's *Also write tags into the photo files*, for apps like Windows Explorer
+or Lightroom that read keywords from the file. It asks before changing anything. Tags are
+written into the file without touching anything else. Camera data, dates and GPS are kept, and
+existing keywords are merged, not replaced:
 - JPEG: EXIF `XPKeywords` (shown as *Tags* in Windows Explorer) plus XMP `dc:subject` and
   `lr:hierarchicalSubject` (Lightroom, digiKam, Bridge, darktable, …)
 - PNG: XMP (iTXt chunk)
@@ -123,20 +150,23 @@ are kept, and existing keywords are merged, not replaced:
 
 What happens depends on where the photos came from:
 
-| Source | Move into folders | Write tags |
-|---|---|---|
-| **pCloud** | folders created next to the photos in pCloud, files moved | re-uploaded in place (pCloud keeps the old version), modified date preserved |
-| **Open a folder** (desktop Chrome/Edge) | files moved into sub-folders right there | written in place |
-| **Pick photos / folder** (Android, Firefox, Safari) | ZIP download with the folders inside | tagged copies in the ZIP |
+| Source | Move into folders | Tag database | Tags in files (advanced) |
+|---|---|---|---|
+| **pCloud** | folders created next to the photos in pCloud, files moved | pCloud top level | re-uploaded in place (pCloud keeps the old version), modified date preserved |
+| **Open a folder** (desktop Chrome/Edge) | files moved into sub-folders right there | pCloud top level if connected, else that folder | written in place |
+| **Pick photos / folder** (Android, Firefox, Safari) | ZIP download with the folders inside | pCloud top level if connected, else in the ZIP | tagged copies in the ZIP |
 
 Browsers on Android can't move files on the phone's storage. On a phone, use **pCloud** to sort in
 place, or take the ZIP.
 
 ## Safety: what can and can't touch your files
 
-Only **File away** ever changes files. Sorting, undo, removing piles or levels, Reset / Start over,
-loading or saving a session, and disconnecting pCloud never touch a file. Nothing in the app ever
-asks pCloud to delete anything.
+Only **File away** ever changes photo files. Sorting, undo, removing piles or levels, Reset / Start
+over, loading or saving a session, saving tags, and disconnecting pCloud never touch a photo.
+Nothing in the app ever asks pCloud to delete anything.
+
+The only files Deckhand ever saves over are its own: the session file, `deckhand-tags.json` and the
+5 backup slots in `deckhand-tags backups/` (and each of those is backed up before it's replaced).
 
 When filing:
 - a photo is only removed from its old place after its new copy is completely written (or pCloud
@@ -145,7 +175,8 @@ When filing:
 - names are never reused: an existing file or `.xmp` sidecar is never overwritten (`IMG (2).jpg`,
   `IMG.HEIC.xmp`, …);
 - only one filing run can happen at a time, and the back button can't interrupt it;
-- writing tags keeps every byte of the image and only adds keywords to the metadata.
+- tags go into the tag database by default, so photos aren't rewritten to tag them. If you turn on
+  *write tags into the photo files*, every byte of the image is kept and only keywords are added.
 
 Worth knowing:
 - on your device, moves and in-place tag writes don't go through the recycle bin. On pCloud,
@@ -200,6 +231,7 @@ js/viewer.js                the viewer: filter by tags, contact sheet, big photo
 js/store.js                 sorting tree, assignments, persistence
 js/sources.js               device folders/pickers, pCloud API client, thumbnails
 js/apply.js                 move/tag/zip engine
+js/tagdb.js                 the tag database: deckhand-tags.json, 5 rotating backups, restore
 js/meta.js                  EXIF XPKeywords + XMP writer for JPEG/PNG, sidecars
 js/zip.js                   tiny ZIP writer
 sw.js, manifest.webmanifest installable PWA + offline shell

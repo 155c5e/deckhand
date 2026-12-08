@@ -40,13 +40,16 @@ export const state = {
     nested: true,      // nested folders (Main/Family) vs flat (Family)
     baseFolder: 'Sorted',
     moveFiles: true,
-    writeTags: true,     // tag piles + your tags
+    dbTags: true,        // save tags (tag piles + your tags) in the tag database file
+    embedTags: false,    // also write them into the photo files (advanced, off by default)
     tagFolders: false,   // also folder-pile names as keywords
     blurNsfw: true,
   },
   savedAt: 0,          // last explicit save (Save button)
   pcloud: { token: '', tokenType: 'access_token', host: 'api.pcloud.com', clientId: '' },
   source: null,        // { type:'local', label, hasHandle } | { type:'pcloud', folderId, path }
+  dbPending: null,     // tag-database changes that couldn't be written yet: { set, remove }
+  dbWrittenAt: 0,
 };
 
 /** In-memory only: the photos currently on the desk. */
@@ -74,6 +77,9 @@ export function load() {
       Object.assign(state.pcloud, s.pcloud || {});
       state.source = s.source || null;
       state.savedAt = s.savedAt || 0;
+      state.dbPending = cleanPending(s.dbPending);
+      state.dbWrittenAt = Number(s.dbWrittenAt) || 0;
+      delete state.settings.writeTags; // replaced by dbTags / embedTags
     }
   } catch (e) { console.warn('state load failed', e); }
   if (!state.tree || !state.tree.nodes[state.tree.root]) { freshTree(); state.assign = {}; }
@@ -85,6 +91,7 @@ function writeNow() {
     localStorage.setItem(KEY, JSON.stringify({
       tree: state.tree, assign: state.assign, tagList: state.tagList, photoTags: state.photoTags,
       settings: state.settings, pcloud: state.pcloud, source: state.source, savedAt: state.savedAt,
+      dbPending: state.dbPending, dbWrittenAt: state.dbWrittenAt,
     }));
     return true;
   } catch (e) { console.warn('state save failed', e); return false; }
@@ -116,6 +123,17 @@ const isObj = (o) => !!o && typeof o === 'object' && !Array.isArray(o);
 const plainKey = (k) => typeof k === 'string' && k.length > 0 && k.length < 4000 && !(k in Object.prototype);
 const okId = (id) => typeof id === 'string' && /^[A-Za-z0-9_-]{1,40}$/.test(id) && !(id in Object.prototype);
 const cleanName = (v, fb) => String(v ?? '').replace(/[\u0000-\u001f;|]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80) || fb;
+
+function cleanPending(o) {
+  if (!isObj(o)) return null;
+  const set = {};
+  for (const [k, v] of Object.entries(isObj(o.set) ? o.set : {})) {
+    if (!plainKey(k) || !/^(pcloud|device):/.test(k) || !isObj(v) || !Array.isArray(v.tags)) continue;
+    set[k] = { name: String(v.name ?? '').slice(0, 300), path: String(v.path ?? '').slice(0, 2000), tags: v.tags.filter((t) => typeof t === 'string').map(cleanTag).filter(Boolean) };
+  }
+  const remove = (Array.isArray(o.remove) ? o.remove : []).filter((k) => plainKey(k) && /^(pcloud|device):/.test(k));
+  return Object.keys(set).length || remove.length ? { set, remove } : null;
+}
 
 export function cleanTree(t) {
   if (!isObj(t) || !isObj(t.nodes) || !okId(t.root) || !Object.hasOwn(t.nodes, t.root)) throw new Error('bad tree');
