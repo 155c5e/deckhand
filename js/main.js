@@ -211,11 +211,12 @@ function openApply() {
     el('label.check', el('input', { type: 'radio', name: 'zm', onchange: () => { zipMode = 'copyto'; } }), el('span', el('b', 'Copy into a folder I choose'), el('small', 'The originals stay where they are.')))) : null;
 
   const body = el('div',
-    el('p.hand', `${plural(pl.items.length, 'photo')} ready to file${pl.untouched ? `. ${plural(pl.untouched, 'photo')} still unsorted at the top stay where they are.` : '.'}`),
+    el('p.hand', `${plural(pl.items.length, 'photo')} ready to file${pl.untouched - pl.kept ? `. ${plural(pl.untouched - pl.kept, 'photo')} still unsorted at the top stay where they are.` : '.'}`),
+    pl.kept ? el('p.muted', `${plural(pl.kept, 'photo is', 'photos are')} in “nothing” piles: left where they are, with no tags.`) : null,
     pl.copies ? el('p.muted', `${plural(pl.copies, 'photo')} ${pl.copies === 1 ? 'is' : 'are'} in more than one pile: moved into the first folder and copied into the others.`) : null,
     tagNote,
     el('h4', 'What to do'),
-    el('label.check', moveCb, el('span', el('b', 'Move into folders'), el('small', 'Folder piles go to their folder (set per pile on the desk: ⋯ → Name, folder or tag).'))),
+    el('label.check', moveCb, el('span', el('b', 'Move into folders'), el('small', 'Folder piles go to their folder (set per pile on the desk: ⋯ → Name, folder, tag or nothing).'))),
     el('label.check', dbCb, el('span', el('b', 'Save tags in the tag database'), el('small', `Tag piles, ♥ favourite, NSFW and your tags go into one file, ${DB_NAME}, ${dbWhereText()}. Your photos aren’t changed. The previous version is kept as a backup (the last ${SLOTS}).`))),
     kwRow,
     el('details.adv', tagCb.checked ? { open: true } : {},

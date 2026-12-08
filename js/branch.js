@@ -1,8 +1,9 @@
-// "Folder or tag?" editor for one pile (a branch of the tree).
+// "Folder, tag or nothing?" editor for one pile (a branch of the tree).
 //
 //  📁 Folder  → (•) sub-folder of the parent pile's folder   Sorted/Main/Family
 //               ( ) custom path                               Pictures/Memes  or  /Memes (pCloud top)
-//  🏷 Tag     → no folder; the pile name is written into the file as a keyword.
+//  🏷 Tag     → no folder; the pile name is saved as a tag.
+//  ⊖ Nothing → no folder, no tag: the photos stay where they are (or in the parent pile's folder).
 
 import { el } from './util.js';
 import { state, node, folderOf, cleanPath, outOf, roleOf, configure, rootId } from './store.js';
@@ -41,6 +42,7 @@ export function branchEditor(opts) {
   const cusRadio = el('input', { type: 'radio', name: grp, checked: cfg.folderMode === 'custom' });
   const segFolder = el('button.seg', { type: 'button', onclick: () => setOut('folder') }, icon('folder'), 'Folder');
   const segTag = el('button.seg', { type: 'button', onclick: () => setOut('tag') }, icon('tag'), 'Tag');
+  const segStay = el('button.seg', { type: 'button', onclick: () => setOut('stay') }, icon('stay'), 'Nothing');
   const cloudTag = el('span.cloud-tag', icon('cloud'), 'pCloud',
     isPcloud ? null : el('button.x', { type: 'button', 'aria-label': 'Use a path on this device instead', title: 'Not pCloud: a path on this device', onclick: (e) => { e.preventDefault(); cloud = false; draw(); pathIn.focus(); } }, icon('x')));
   const pathHint = el('small');
@@ -59,22 +61,30 @@ export function branchEditor(opts) {
     draw();
   }
   const tagBox = el('div.branch-tag', icon('tag'), tagPrev);
+  const stayPrev = el('span');
+  const stayBox = el('div.branch-tag', icon('stay'), stayPrev);
   const box = el('div.branch',
     el('div.branch-row',
       opts.badge != null ? el('span.branch-badge', opts.badge) : null,
       nameIn,
       opts.removable ? el('button.x', { type: 'button', 'aria-label': 'Remove', onclick: () => opts.onRemove?.(box) }, icon('x')) : null),
-    el('div.segs', segFolder, segTag),
-    folderBox, tagBox);
+    el('div.segs', segFolder, segTag, segStay),
+    folderBox, tagBox, stayBox);
 
-  let out = cfg.out === 'tag' ? 'tag' : 'folder';
+  let out = cfg.out === 'tag' || cfg.out === 'stay' ? cfg.out : 'folder';
   function setOut(o) { out = o; draw(); }
   function draw() {
     const nm = nameIn.value.trim() || nameIn.placeholder.replace(/^e\.g\. /, '') || 'Pile';
     segFolder.setAttribute('aria-pressed', out === 'folder' ? 'true' : 'false');
     segTag.setAttribute('aria-pressed', out === 'tag' ? 'true' : 'false');
     folderBox.hidden = out !== 'folder';
+    segStay.setAttribute('aria-pressed', out === 'stay' ? 'true' : 'false');
     tagBox.hidden = out !== 'tag';
+    stayBox.hidden = out !== 'stay';
+    const inFolder = opts.parentId && opts.parentId !== rootId() ? folderOf(opts.parentId, { asSplit: true, flatten: false }) : null;
+    stayPrev.textContent = inFolder
+      ? `No folder and no tag of its own: files go where the parent pile puts them (${folderLabel(inFolder)}).`
+      : 'Files stay where they are and get no tags. Just a way to set photos aside as sorted.';
     const parent = parentFolder(opts.parentId);
     subPrev.textContent = (parent ? parent + '/' : '') + nm;
     tagPrev.textContent = `Files stay where they are and get the keyword “${nm}”.`;
@@ -120,7 +130,7 @@ export function pileSettings(id) {
         const v = ed.value();
         if (!v.name) { ed.focus(); return false; }
         configure(id, v);
-        toast(v.out === 'tag' ? `“${v.name}” is now a tag pile` : `“${v.name}” → ${folderLabel(folderOf(id, { flatten: false }))}`);
+        toast(v.out === 'tag' ? `“${v.name}” is now a tag pile` : v.out === 'stay' ? `“${v.name}” leaves its photos where they are, untagged` : `“${v.name}” → ${folderLabel(folderOf(id, { flatten: false }))}`);
         return true;
       },
     }],

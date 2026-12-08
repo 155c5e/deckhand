@@ -740,6 +740,7 @@ details.more[open] summary { margin-bottom: 8px; }
 /* tag piles on the desk */
 .folder-tab .i { width: 14px; height: 14px; margin-right: 2px; vertical-align: -2px; }
 .folder.is-tag .folder-tab { background: linear-gradient(180deg, #e9d3a6, #d2ae6b); }
+.folder.is-stay .folder-tab { background: linear-gradient(180deg, #e4e0d6, #c4bdae); }
 .folder-meta.out { word-break: break-word; }
 .folder-meta.out small { color: var(--ink-soft); font-size: 12px; }
 .tray-label .i { width: 12px; height: 12px; margin-right: 3px; vertical-align: -1px; }

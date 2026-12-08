@@ -18,6 +18,7 @@ const PATHS = {
   check: '<path d="M4 12.5 9.5 18 20 6.5"/>',
   x: '<path d="M6 6l12 12M18 6 6 18"/>',
   back: '<path d="M15 5 8 12l7 7"/>',
+  stay: '<circle cx="12" cy="12" r="8.5"/><path d="M7.5 12h9"/>',
   tag: '<path d="M3 12V4a1 1 0 0 1 1-1h8l9 9-9 9z"/><circle cx="7.5" cy="7.5" r="1.4"/>',
   zip: '<path d="M6 3h9l4 4v14H6z"/><path d="M11 3v2M11 7v2M11 11v2M10 15h2v3h-2z"/>',
   pencil: '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/>',

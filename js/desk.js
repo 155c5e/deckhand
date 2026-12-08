@@ -127,9 +127,9 @@ function folderCard(id, n) {
 
   const sideMark = { yes: '→', rest: '←', pick: '•' }[nd.side] || '';
   const f = el('div.folder', {
-    class: [isRoot && 'is-root', !leaf && 'is-split', multi && 'is-multi', pending && 'has-pending', role === 'tag' && 'is-tag'].filter(Boolean).join(' '),
+    class: [isRoot && 'is-root', !leaf && 'is-split', multi && 'is-multi', pending && 'has-pending', role === 'tag' && 'is-tag', role === 'stay' && 'is-stay'].filter(Boolean).join(' '),
     style: { '--n': n },
-  }, el('div.folder-tab', sideMark ? el('span.side-mark', sideMark) : null, role === 'tag' ? icon('tag') : null, pileName(id)));
+  }, el('div.folder-tab', sideMark ? el('span.side-mark', sideMark) : null, role === 'tag' ? icon('tag') : role === 'stay' ? icon('stay') : null, pileName(id)));
 
   const stack = miniStack(keysUnder(id).slice(0, 3), total ? null : (leaf ? 'empty' : '—'), total);
   stack.addEventListener('click', () => browsePile(id));
@@ -139,9 +139,13 @@ function folderCard(id, n) {
   const outMeta = () => {
     if (role === 'tag') {
       const where = folderOf(id);
-      return el('div.folder-meta.out', icon('tag'), `keyword “${nd.name}”`, where ? el('small', ` · in ${folderLabel(where)}`) : el('small', ' · stays put'));
+      return el('div.folder-meta.out', icon('tag'), `tag “${nd.name}”`, where ? el('small', ` · in ${folderLabel(where)}`) : el('small', ' · stays put'));
     }
     if (role === 'folder') return el('div.folder-meta.out', icon('folder'), folderLabel(folderOf(id)));
+    if (role === 'stay') {
+      const where = folderOf(id);
+      return el('div.folder-meta.out', icon('stay'), 'no tag', where ? el('small', ` · in ${folderLabel(where)}`) : el('small', ' · stays put'));
+    }
     return null;
   };
   if (multi) {
@@ -285,7 +289,7 @@ export function splitDialog(id) {
       el('div.modes',
         modeBtn('pair', 'Two piles', 'swipe right / left', el('span.mini-art', el('i'), el('i'))),
         modeBtn('multi', 'Several piles', 'tap or drag; can pick more than one', el('span.mini-art.many', el('i'), el('i'), el('i'), el('i')))),
-      el('p.muted.branch-help', 'Each pile can be a ', el('b', 'folder'), ' (pick where it goes) or a ', el('b', 'tag'), ' (files stay put and get a keyword).'),
+      el('p.muted.branch-help', 'Each pile can be a ', el('b', 'folder'), ' (pick where it goes), a ', el('b', 'tag'), ' (files stay put and get a tag) or ', el('b', 'nothing'), ' (files stay put, no tag).'),
       pairBox, multiBox);
 
     const s = sheet({
@@ -342,7 +346,7 @@ function nodeMenu(id) {
   const item = (ic, label, fn, cls = '') => items.push(el('button.menu-item', { class: cls, onclick: () => { s.close(); fn(); } }, icon(ic), label));
   if (at(id).length && !leaf) item('play', `Sort the ${at(id).length} waiting`, () => actions.openDeck(id));
   item('grid', 'Look through the photos', () => browsePile(id));
-  if (!isRoot) item(roleOf(id) === 'tag' ? 'tag' : 'pencil', 'Name, folder or tag…', () => pileSettings(id));
+  if (!isRoot) item(roleOf(id) === 'tag' ? 'tag' : 'pencil', 'Name, folder, tag or nothing…', () => pileSettings(id));
   if (leaf) item('split', 'Add a level (split this pile)', () => splitDialog(id));
   else {
     if (isMulti(id)) item('folder', 'Add another pile', () => addPickDialog(id));

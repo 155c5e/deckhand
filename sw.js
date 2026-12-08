@@ -1,5 +1,5 @@
 // Offline app shell. Bump VERSION when files change.
-const VERSION = 'deckhand-v7';
+const VERSION = 'deckhand-v8';
 const FONTS = 'deckhand-fonts'; // kept across versions
 const SHELL = [
   './', 'index.html', 'styles.css', 'manifest.webmanifest',

@@ -121,7 +121,7 @@ function tray(nodeId, kind, num) {
   const b = el('button.tray', {
     class: kind, 'aria-label': `Send to ${nd.name}`, 'data-node': nodeId,
     onclick: () => (S.several ? togglePick(nodeId) : commit([nodeId])),
-  }, well, el('div.tray-label.tape', roleOf(nodeId) === 'tag' ? icon('tag') : null, nd.name), count, kind === 'slot' ? el('span.pick-mark', icon('check')) : null);
+  }, well, el('div.tray-label.tape', roleOf(nodeId) === 'tag' ? icon('tag') : roleOf(nodeId) === 'stay' ? icon('stay') : null, nd.name), count, kind === 'slot' ? el('span.pick-mark', icon('check')) : null);
   const t = { el: b, well, count, nodeId, kind };
   S.trays.set(nodeId, t);
   renderTray(t);

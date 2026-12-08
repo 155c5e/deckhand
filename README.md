@@ -22,9 +22,9 @@ The "rest" piles don't create nested folders, so the tree above gives you
 `Sorted/Main`, `Sorted/Memes`, `Sorted/Screenshots` and `Sorted/Miscellaneous`.
 Splitting a named pile does nest: Main → Family gives `Sorted/Main/Family`.
 
-### Folder or tag: per pile
+### Folder, tag or nothing: per pile
 
-Every pile you make is either a **📁 folder** or a **🏷 tag**:
+Every pile you make is a **📁 folder**, a **🏷 tag**, or **⊖ nothing**:
 
 - **Folder → sub-folder of the parent** (default): `Sorted/Main/Family`.
 - **Folder → custom path**: any path inside the folder you opened, e.g. `Archive/Misc`.
@@ -36,8 +36,11 @@ Every pile you make is either a **📁 folder** or a **🏷 tag**:
   out of the ZIP, and the originals stay put.
 - **Tag**: the photo isn't moved for this pile (it stays in the parent pile's folder, or where it
   is). The pile name is saved as a tag in the tag database instead.
+- **Nothing**: no folder and no tag. The photos stay where they are (or, inside a folder pile, go
+  where that pile puts them). Handy for "keep as is" or "not now" piles: they count as sorted,
+  but filing away leaves them alone. Your own tags (♥, NSFW…) on those photos are still saved.
 
-Set it when you split a pile, or change it later from the pile's **⋯ → Name, folder or tag…**
+Set it when you split a pile, or change it later from the pile's **⋯ → Name, folder, tag or nothing…**
 
 ### Several piles at once
 
@@ -222,7 +225,7 @@ repo, then *Settings → Pages → Deploy from branch*. Open it in Chrome on And
 index.html, styles.css      app shell and the whole skeuomorphic look
 js/main.js                  wiring: sources, pCloud connect, filing dialog, settings
 js/desk.js                  home screen: photo box, folder tree, pile menus, split dialog
-js/branch.js                the "folder or tag?" editor for a pile (sub-folder / custom path)
+js/branch.js                the "folder, tag or nothing?" editor for a pile (sub-folder / custom path)
 js/session.js               Save button, pCloud session file, session backup/restore
 js/pcloudui.js              pCloud connect sheet and folder browser (source picker and pile folders)
 js/deck.js                  the deck: swipe & drag physics, stamps, trays, several-pile mode, undo

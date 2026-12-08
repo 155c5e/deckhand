@@ -3,7 +3,7 @@
 // Tags go into the tag database (tagdb.js); writing them into the photo files themselves is an
 // opt-in extra ("embed").
 
-import { state, photos, placesOf, tagsOf, folderOf, keywordsOf, cleanTag } from './store.js';
+import { state, photos, placesOf, tagsOf, folderOf, keywordsOf, cleanTag, node } from './store.js';
 import { pcloud, local, fileOf, readBytes } from './sources.js';
 import { writeTags, xmpPacket } from './meta.js';
 import { writeDb, zipDbText, dbWhere, DB_NAME, deviceKey, isKnown, knownKey, forgetKnown, hasPending } from './tagdb.js';
@@ -42,7 +42,7 @@ export function plan(opts = {}) {
   const embed = opts.embed ?? state.settings.embedTags;
   const withFolders = opts.tagFolders ?? state.settings.tagFolders;
   const items = [];
-  let untouched = 0, copies = 0, tagged = 0, tagPiled = 0, cloud = 0;
+  let untouched = 0, kept = 0, copies = 0, tagged = 0, tagPiled = 0, cloud = 0;
   const folders = new Map();
   for (const p of photos) {
     const places = placesOf(p.key);
@@ -59,7 +59,11 @@ export function plan(opts = {}) {
     const extras = tagsOf(p.key);
     const tags = keywords(places, extras, withFolders);
     const hasRequired = places.some((id) => keywordsOf(id).required.length);
-    if (!dests.length && !tags.flat.length) { untouched++; continue; }
+    if (!dests.length && !tags.flat.length) {
+      untouched++;
+      if (places.some((id) => node(id).parent)) kept++;   // sorted into a "nothing" pile
+      continue;
+    }
     if (dests.length > 1) copies++;
     if (dests.some((d) => d.from === 'cloud')) cloud++;
     if (extras.length) tagged++;
@@ -68,7 +72,7 @@ export function plan(opts = {}) {
     items.push({ p, dests, kw, tags: embed ? kw : null });
     for (const d of dests) { const f = destLabel(d); folders.set(f, (folders.get(f) || 0) + 1); }
   }
-  return { items, untouched, folders, copies, tagged, tagPiled, cloud };
+  return { items, untouched, kept, folders, copies, tagged, tagPiled, cloud };
 }
 
 /** Where output goes for the current source. */

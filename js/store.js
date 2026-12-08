@@ -208,7 +208,8 @@ export function kidsOf(id) { const n = node(id); return n.kids ? n.kids : n.yes 
 export const isLeaf = (id) => kidsOf(id).length === 0;
 export const isMulti = (id) => !!node(id).kids;
 
-/** cfg: a name, or { name, out: 'folder'|'tag', folderMode: 'sub'|'custom', folderPath } */
+/** cfg: a name, or { name, out: 'folder'|'tag'|'stay', folderMode: 'sub'|'custom', folderPath }
+ *  'stay': no folder and no tag of its own (photos stay where they are / in the parent's folder). */
 const asCfg = (c) => (typeof c === 'string' ? { name: c } : c || {});
 
 function newNode(cfg, parent, side, fallback) {
@@ -220,7 +221,7 @@ function newNode(cfg, parent, side, fallback) {
 }
 
 function applyOut(n, cfg) {
-  n.out = cfg.out === 'tag' ? 'tag' : 'folder';
+  n.out = cfg.out === 'tag' || cfg.out === 'stay' ? cfg.out : 'folder';
   n.folderMode = cfg.folderMode === 'custom' && cleanPath(cfg.folderPath) ? 'custom' : 'sub';
   n.folderPath = n.folderMode === 'custom' ? cleanPath(cfg.folderPath, true) : '';
   // a folder picked in pCloud: files go there even when the photos come from this device
@@ -329,8 +330,8 @@ function chain(id, asSplit = false) {
   }
   return out;
 }
-export const outOf = (n) => (n.out === 'tag' ? 'tag' : 'folder');
-/** Does this pile make a folder or a tag? 'pass' for split rest piles. */
+export const outOf = (n) => (n.out === 'tag' || n.out === 'stay' ? n.out : 'folder');
+/** Does this pile make a folder, a tag or nothing ('stay')? 'pass' for split rest piles, 'none' for the root. */
 export function roleOf(id) {
   const n = node(id);
   if (!n.parent) return 'none';
@@ -347,7 +348,7 @@ export function roleOf(id) {
 export function folderOf(id, { flatten = true, asSplit = false } = {}) {
   let cur = null;
   for (const n of chain(id, asSplit)) {
-    if (outOf(n) === 'tag') continue;
+    if (outOf(n) !== 'folder') continue;
     if (n.folderMode === 'custom' && n.folderPath) {
       cur = { anchor: n.cloud ? 'cloud' : n.folderPath.startsWith('/') ? 'root' : 'source', segs: n.folderPath.split('/').filter(Boolean) };
     } else {
@@ -362,9 +363,10 @@ export function folderOf(id, { flatten = true, asSplit = false } = {}) {
  *  all:      every meaningful pile name, e.g. ['Main','Family']
  *  required: one chain per TAG pile (these must be written, or the sorting is lost) */
 export function keywordsOf(id) {
-  const names = chain(id).map((n) => n.name);
+  const piles = chain(id).filter((n) => outOf(n) !== 'stay'); // "nothing" piles give no tags at all
+  const names = piles.map((n) => n.name);
   const required = [];
-  chain(id).forEach((n, i) => { if (outOf(n) === 'tag') required.push(names.slice(0, i + 1)); });
+  piles.forEach((n, i) => { if (outOf(n) === 'tag') required.push(names.slice(0, i + 1)); });
   return { all: names, required };
 }
 
