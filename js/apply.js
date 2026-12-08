@@ -1,8 +1,9 @@
 // "File them away": move photos into folders and/or write tags, for every kind of source.
+// A photo that sits in several piles is moved into the first folder and copied into the others.
 
-import { state, photos, pathOf } from './store.js';
+import { state, photos, pathOf, placesOf, tagsOf } from './store.js';
 import { pcloud, local, fileOf, readBytes } from './sources.js';
-import { writeTags, tagSet, xmpPacket } from './meta.js';
+import { writeTags, buildTags, xmpPacket } from './meta.js';
 import { Zip } from './zip.js';
 import { safeName, splitExt, crc32 } from './util.js';
 
@@ -13,18 +14,28 @@ export function basePath() {
 /** What would happen, without doing anything. */
 export function plan() {
   const items = [];
-  let untouched = 0;
+  let untouched = 0, copies = 0, tagged = 0;
   const folders = new Map();
   for (const p of photos) {
-    const id = state.assign[p.key];
-    const segs = pathOf(id);
-    if (!segs.length) { untouched++; continue; }
-    const tagSegs = pathOf(id, true);
-    items.push({ p, segs, tagSegs });
-    const f = segs.join('/');
-    folders.set(f, (folders.get(f) || 0) + 1);
+    const places = placesOf(p.key);
+    const seen = new Set();
+    const dirs = [];        // folder segment lists (respecting the nested setting)
+    const tagPaths = [];    // full hierarchy, for keywords
+    for (const id of places) {
+      const segs = pathOf(id);
+      if (!segs.length || seen.has(segs.join('/'))) continue;
+      seen.add(segs.join('/'));
+      dirs.push(segs);
+      tagPaths.push(pathOf(id, true));
+    }
+    const extras = tagsOf(p.key);
+    if (!dirs.length && !extras.length) { untouched++; continue; }
+    if (dirs.length > 1) copies++;
+    if (extras.length) tagged++;
+    items.push({ p, dirs, tags: buildTags(tagPaths, extras) });
+    for (const d of dirs) { const f = d.join('/'); folders.set(f, (folders.get(f) || 0) + 1); }
   }
-  return { items, untouched, folders };
+  return { items, untouched, folders, copies, tagged };
 }
 
 /** Where output goes for the current source. */
@@ -39,8 +50,10 @@ export function target() {
  * returns { done, failed:[{name,error}], filedKeys:[], zip?:Blob, sidecars }
  */
 export async function run(opts) {
-  const { items } = plan();
   const base = basePath();
+  const into = opts.move || opts.dest === 'copyto';
+  // Photos that only carry extra tags matter only when tags are being written.
+  const items = plan().items.filter((it) => (into && it.dirs.length) || opts.tags);
   const res = { done: 0, failed: [], filedKeys: [], sidecars: 0, zip: null };
   const zip = opts.dest === 'zip' ? new Zip() : null;
   const pc = opts.dest === 'pcloud' ? pcloudWriter() : null;
@@ -48,11 +61,10 @@ export async function run(opts) {
 
   for (let i = 0; i < items.length; i++) {
     if (opts.shouldStop?.()) break;
-    const { p, segs, tagSegs } = items[i];
+    const { p, dirs, tags } = items[i];
     opts.onProgress?.(i, items.length, p.name);
     try {
-      const folder = opts.move || opts.dest === 'copyto' ? [...base, ...segs] : [];
-      const tags = tagSet(tagSegs);
+      const dests = into ? dirs.map((d) => [...base, ...d]) : [];
 
       let bytes = null, sidecar = null;
       if (opts.tags) {
@@ -62,20 +74,23 @@ export async function run(opts) {
       }
 
       if (zip) {
-        const dir = folder.length ? folder.join('/') + '/' : '';
-        if (bytes) zip.add(dir + p.name, bytes, p.mtime);
-        else {
-          const f = await fileOf(p);
-          const raw = new Uint8Array(await f.arrayBuffer());
-          zip.add(dir + p.name, f, p.mtime, crc32(raw));
+        let data = bytes, crc;
+        if (!data) {
+          data = await fileOf(p);
+          crc = crc32(new Uint8Array(await data.arrayBuffer()));
         }
-        if (sidecar) zip.add(dir + splitExt(p.name)[0] + '.xmp', sidecar, p.mtime);
+        for (const d of dests.length ? dests : [[]]) {
+          const dir = d.length ? d.join('/') + '/' : '';
+          zip.add(dir + p.name, data, p.mtime, crc);
+          if (sidecar) zip.add(dir + splitExt(p.name)[0] + '.xmp', sidecar, p.mtime);
+        }
       } else if (pc) {
-        await pc.file(p, folder, bytes, sidecar, opts.move);
-        if (opts.move) res.filedKeys.push(p.key);
+        await pc.file(p, opts.move ? dests : [], bytes, sidecar);
+        if (opts.move && dests.length) res.filedKeys.push(p.key);
       } else if (root) {
-        await localFile(p, root, folder, bytes, sidecar, opts.dest === 'copyto' ? 'copy' : opts.move ? 'move' : 'inplace');
-        if (opts.move && opts.dest === 'folder') res.filedKeys.push(p.key);
+        const mode = opts.dest === 'copyto' ? 'copy' : opts.move && dests.length ? 'move' : 'inplace';
+        await localFile(p, root, dests, bytes, sidecar, mode);
+        if (mode === 'move') res.filedKeys.push(p.key);
       }
       res.done++;
     } catch (e) {
@@ -112,28 +127,32 @@ async function writeTo(dir, name, data) {
   return fh;
 }
 
-async function localFile(p, root, folder, bytes, sidecar, mode) {
+async function localFile(p, root, dests, bytes, sidecar, mode) {
   const [stem] = splitExt(p.name);
   if (mode === 'inplace') {
     if (bytes) { await writeTo(p.dir || root, p.name, bytes); p.file = null; }
     if (sidecar) await writeTo(p.dir || root, stem + '.xmp', sidecar);
     return;
   }
-  const dest = await ensureDir(root, folder);
-  const name = await freeName(dest, p.name);
-  if (mode === 'copy') {
-    await writeTo(dest, name, bytes || (await fileOf(p)));
-  } else {
-    let moved = false;
-    if (!bytes && typeof p.handle?.move === 'function') {
-      try { await p.handle.move(dest, name); moved = true; } catch { /* fall back to copy + delete */ }
-    }
-    if (!moved) {
+  const targets = dests.length ? dests : [[]];
+  // Copies first (they need the original), the move into the first folder last.
+  for (let i = targets.length - 1; i >= 0; i--) {
+    const dest = await ensureDir(root, targets[i]);
+    const name = await freeName(dest, p.name);
+    if (mode === 'copy' || i > 0) {
       await writeTo(dest, name, bytes || (await fileOf(p)));
-      await p.dir.removeEntry(p.name);
+    } else {
+      let moved = false;
+      if (!bytes && typeof p.handle?.move === 'function') {
+        try { await p.handle.move(dest, name); moved = true; } catch { /* fall back to copy + delete */ }
+      }
+      if (!moved) {
+        await writeTo(dest, name, bytes || (await fileOf(p)));
+        await p.dir.removeEntry(p.name);
+      }
     }
+    if (sidecar) await writeTo(dest, splitExt(name)[0] + '.xmp', sidecar);
   }
-  if (sidecar) await writeTo(dest, splitExt(name)[0] + '.xmp', sidecar);
 }
 
 // ------------------------------------------------------------ pCloud
@@ -164,9 +183,11 @@ function pcloudWriter() {
     set.add(n.toLowerCase());
     return n;
   }
+  const uploadSidecar = (folderId, name, sidecar) =>
+    pcloud.upload(folderId, splitExt(name)[0] + '.xmp', new Blob([sidecar], { type: 'application/rdf+xml' }));
 
   return {
-    async file(p, folder, bytes, sidecar, move) {
+    async file(p, dests, bytes, sidecar) {
       let fileid = p.fileid;
       if (bytes) {
         // Overwrite in place (pCloud keeps the old one as a revision), keeping the modified date.
@@ -174,19 +195,22 @@ function pcloudWriter() {
         const meta = up.metadata && up.metadata[0];
         if (meta && meta.fileid) { fileid = meta.fileid; p.fileid = fileid; p.size = meta.size; }
       }
-      let destId = p.folderid;
-      let name = p.name;
-      if (move) {
-        destId = await folderFor(folder);
-        name = await free(destId, p.name);
-        await pcloud.moveFile(fileid, destId, name);
-        p.folderid = destId; p.name = name;
+      if (!dests.length) {
+        if (sidecar) await uploadSidecar(p.folderid, p.name, sidecar);
+        return;
       }
-      if (sidecar) {
-        const sc = splitExt(name)[0] + '.xmp';
-        await pcloud.upload(destId, sc, new Blob([sidecar], { type: 'application/rdf+xml' }));
+      // copies into the extra folders, then move into the first
+      for (let i = 1; i < dests.length; i++) {
+        const id = await folderFor(dests[i]);
+        const name = await free(id, p.name);
+        await pcloud.copyFile(fileid, id, name);
+        if (sidecar) await uploadSidecar(id, name, sidecar);
       }
+      const destId = await folderFor(dests[0]);
+      const name = await free(destId, p.name);
+      await pcloud.moveFile(fileid, destId, name);
+      p.folderid = destId; p.name = name;
+      if (sidecar) await uploadSidecar(destId, name, sidecar);
     },
   };
 }
-

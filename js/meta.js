@@ -19,8 +19,22 @@ const xmlEsc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/
 const xmlUnesc = (s) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
 
 /** tags: ['Main','Family'] → keywords Main, Family + hierarchical "Main|Family". */
-export function tagSet(segments) {
-  return { flat: [...new Set(segments)], hier: segments.length > 1 ? [segments.join('|')] : [...segments] };
+export function tagSet(segments) { return buildTags([segments], []); }
+
+/**
+ * paths: one segment list per pile the photo is in, e.g. [['Main','Family'], ['Travel']]
+ * extras: free tags like 'needs-editing'.
+ * → keywords: every pile name + every extra tag; hierarchical: 'Main|Family', 'Travel', extras.
+ */
+export function buildTags(paths, extras = []) {
+  const flat = new Set(), hier = new Set();
+  for (const segs of paths) {
+    if (!segs.length) continue;
+    segs.forEach((s) => flat.add(s));
+    hier.add(segs.join('|'));
+  }
+  for (const t of extras) { flat.add(t); hier.add(t); }
+  return { flat: [...flat], hier: [...hier] };
 }
 
 export function sniff(bytes) {

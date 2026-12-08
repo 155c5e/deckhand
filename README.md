@@ -22,11 +22,31 @@ The "rest" piles don't create nested folders, so the tree above gives you
 `Sorted/Main`, `Sorted/Memes`, `Sorted/Screenshots` and `Sorted/Miscellaneous`.
 Splitting a named pile does nest: Main → Family gives `Sorted/Main/Family`.
 
+### Several piles at once
+
+When you split a pile you can pick **Two piles** (swipe right / left, as above) or
+**Several piles** (e.g. Family · Travel · Pets · Food). A several-pile deck shows a rack of
+numbered trays: **tap a tray**, **drag the print onto it**, or press **1–9**.
+Switch on **Several** to send one photo to more than one pile: tap the trays, then **Send to N**.
+When filed, it's moved into the first folder and copied into the others, and it gets every
+pile name as a keyword.
+
+### Tags
+
+The **tag button** (or **T**) opens a rack of tags for the photo on top of the deck:
+`needs-editing`, `wrong-date`, `favorite`, `duplicate`, `blurry`, `to-print`, `private`, plus any
+you add. Tags are separate from piles. They hang on the print while you sort, show up on the
+cork board on the desk (tap one to see its photos), and are written into the files as keywords
+when you file away with **Write tags**. Edit the list from the desk's cork board.
+
 | Gesture | Does |
 |---|---|
 | Swipe / tap right tray / → | named pile |
 | Swipe / tap left tray / ← | the rest |
 | Swipe up / ↑ button / ↑ | later (bottom of the deck) |
+| Tag button / T (1–9 inside the rack) | tags |
+| Tap tray / drag onto tray / 1–9 | several-pile decks |
+| S, then trays, then Enter | send to several piles |
 | ↶ button / Z | undo |
 | Tap card / Space | view big |
 | Android back | close sheet / leave deck |
@@ -88,7 +108,8 @@ repo, then *Settings → Pages → Deploy from branch*. Open it in Chrome on And
 index.html, styles.css      app shell and the whole skeuomorphic look
 js/main.js                  wiring: sources, pCloud connect, filing dialog, settings
 js/desk.js                  home screen: photo box, folder tree, pile menus
-js/deck.js                  the swipe deck: drag physics, stamps, toss-to-tray animation, undo
+js/deck.js                  the deck: swipe & drag physics, stamps, trays, several-pile mode, undo
+js/tags.js                  the tag rack (luggage tags) and the tags tied onto prints
 js/store.js                 sorting tree, assignments, persistence
 js/sources.js               device folders/pickers, pCloud API client, thumbnails
 js/apply.js                 move/tag/zip engine

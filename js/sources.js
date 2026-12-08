@@ -153,6 +153,10 @@ export const pcloud = {
     return this.call('renamefile', { fileid, tofolderid: toFolderId, toname: toName });
   },
 
+  async copyFile(fileid, toFolderId, toName) {
+    return this.call('copyfile', { fileid, tofolderid: toFolderId, toname: toName, noover: 1 });
+  },
+
   async download(fileid) {
     const j = await this.call('getfilelink', { fileid });
     const res = await fetch(`https://${j.hosts[0]}${j.path}`);

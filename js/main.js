@@ -210,7 +210,16 @@ function openApply() {
     folders.replaceChildren(...[...pl2.folders].sort((a, b2) => a[0].localeCompare(b2[0])).map(([f, n]) =>
       el('li', el('span', '📁 ' + [...b, f].join('/')), el('span', n))));
   };
+  const tagNote = el('p.tag-warn');
+  const drawTagNote = () => {
+    tagNote.textContent = pl.tagged && !tagCb.checked
+      ? `🏷 ${plural(pl.tagged, 'photo has', 'photos have')} tags. Tick “Write tags” to save them into the files, or they stay only in this app.`
+      : '';
+    tagNote.hidden = !tagNote.textContent;
+  };
+  drawTagNote();
   const sync = () => {
+    drawTagNote();
     state.settings.baseFolder = base.value.trim();
     state.settings.moveFiles = moveCb.checked;
     state.settings.writeTags = tagCb.checked;
@@ -233,9 +242,11 @@ function openApply() {
 
   const body = el('div',
     el('p.hand', `${plural(pl.items.length, 'photo')} ready to file${pl.untouched ? `. ${plural(pl.untouched, 'photo')} still unsorted at the top stay where they are.` : '.'}`),
+    pl.copies ? el('p.muted', `${plural(pl.copies, 'photo')} ${pl.copies === 1 ? 'is' : 'are'} in more than one pile: moved into the first folder and copied into the others.`) : null,
+    tagNote,
     el('h4', 'What to do'),
     el('label.check', moveCb, el('span', el('b', 'Move into folders'), el('small', 'One folder per pile.'))),
-    el('label.check', tagCb, el('span', el('b', 'Write tags into the files'), el('small', 'Pile names become keywords (EXIF XPKeywords + XMP). Windows Explorer, Lightroom, digiKam and others can search and filter by them. Formats that can’t hold tags (HEIC, WebP…) get a .xmp sidecar.'))),
+    el('label.check', tagCb, el('span', el('b', 'Write tags into the files'), el('small', 'Pile names and your tags (needs-editing, wrong-date…) become keywords (EXIF XPKeywords + XMP). Windows Explorer, Lightroom, digiKam and others can search and filter by them. Formats that can’t hold tags (HEIC, WebP…) get a .xmp sidecar.'))),
     el('h4', 'Folders'),
     el('label.field', el('span', 'Put the pile folders inside'), base),
     el('label.check', nestCb, el('span', el('b', 'Nested folders'), el('small', 'Main/Family instead of just Family.'))),
@@ -318,7 +329,7 @@ function openSettings() {
       cb('haptics', 'Vibrate on swipe'),
       cb('showNames', 'Show file names on prints'),
       el('h4', 'Gestures'),
-      el('p.muted', 'Swipe right → named pile · Swipe left → the rest · Swipe up → later (bottom of the deck) · Tap → view big. Keyboard: ← → ↑, Z to undo, Space to view.'),
+      el('p.muted', 'Two-way piles: swipe right → named pile, left → the rest. Several piles: tap a tray or drag the print onto it; turn on “Several” to pick more than one. Everywhere: swipe up → later, tap → view big, tag button → tags. Keyboard: ← → ↑, 1–9 for trays, S for Several, T for tags, Z to undo, Space to view.'),
       el('h4', 'pCloud'),
       el('p.muted', pcloud.ok ? `Connected (${state.pcloud.host === 'eapi.pcloud.com' ? 'EU' : 'US'} region).` : 'Not connected.'),
       pcloud.ok ? el('button.btn.small', { onclick: () => { pcloud.logout(); toast('Disconnected from pCloud'); } }, icon('logout'), 'Disconnect') : null,

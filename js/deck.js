@@ -1,11 +1,19 @@
-// The deck: swipe through the prints waiting on one pile.
-// Right → the named "yes" pile, left → "the rest", up → put it at the bottom of the deck.
+// The deck: go through the prints waiting on one pile.
+//
+// Two-way piles:   swipe right → named pile, left → the rest.
+// Several piles:   tap a tray, or drag the print onto it. "Several" mode: tap trays to pick
+//                  more than one, then send — the photo goes into each (copied when filed).
+// Always:          swipe up → later (bottom of the deck), tag button → tag rack, ↶ → undo.
 
 import { el, $, clamp, hashRand, fmtDate, vibrate, plural } from './util.js';
-import { state, byKey, node, at, orderKeys, move, pendingPiles, countUnder, isLeaf, keysUnder, rootId } from './store.js';
+import {
+  state, byKey, node, at, orderKeys, pendingPiles, countUnder, isLeaf, keysUnder, rootId,
+  kidsOf, isMulti, relocate, setPlaces, placesOf, tagsOf,
+} from './store.js';
 import { displayUrl, fileOf } from './sources.js';
 import { icon, onBack, lightbox, toast } from './dialogs.js';
 import { printEl } from './desk.js';
+import { openTagRack, renderCardTags } from './tags.js';
 
 const VISIBLE = 4;
 let S = null;          // current session
@@ -15,12 +23,14 @@ let hooks = {};        // { onClose, splitDialog }
 export function initDeck(h) { hooks = h; }
 
 export function openDeck(nodeId) {
-  const n = node(nodeId);
-  if (!n.yes) return;
+  if (isLeaf(nodeId)) return;
   const queue = orderKeys(at(nodeId));
-  S = { nodeId, queue, total: queue.length, done: 0, undo: [], flying: new Map(), els: new Map(), trayKeys: { yes: [], rest: [] } };
-  S.trayKeys.yes = keysUnder(n.yes).slice(0, 3);
-  S.trayKeys.rest = keysUnder(n.rest).slice(0, 3);
+  S = {
+    nodeId, multi: isMulti(nodeId), kids: kidsOf(nodeId), queue, total: queue.length, done: 0,
+    undo: [], flying: new Map(), els: new Map(), trays: new Map(), trayKeys: new Map(),
+    several: false, picked: new Set(),
+  };
+  for (const k of S.kids) S.trayKeys.set(k, keysUnder(k).slice(0, 3));
   build();
   $('#desk').classList.remove('active');
   $('#desk').classList.add('behind');
@@ -32,8 +42,9 @@ export function openDeck(nodeId) {
 export function closeDeck(fromBack) {
   if (!S) return;
   if (!fromBack) S.release();
-  for (const f of S.flying.values()) f.finish();
+  const flights = [...S.flying.values()];
   S = null;
+  for (const f of flights) f.cards.forEach((c) => c.remove());
   $('#deck').classList.remove('active');
   $('#desk').classList.remove('behind');
   $('#desk').classList.add('active');
@@ -47,57 +58,82 @@ export const deckOpen = () => !!S;
 
 function build() {
   const n = node(S.nodeId);
-  const yes = node(n.yes), rest = node(n.rest);
   const title = S.nodeId === rootId() ? 'Photo box' : n.name;
   const root = $('#deck');
   root.classList.toggle('hide-names', !state.settings.showNames);
+  root.classList.toggle('multi', S.multi);
 
   ui.count = el('b', '0');
   ui.bar = el('i');
   ui.stack = el('div.stack');
   ui.note = el('div.empty-note.index-card');
-  ui.labelL = el('div.side-label.left', '← ' + rest.name);
-  ui.labelR = el('div.side-label.right', yes.name + ' →');
-  ui.trayL = tray('left', rest);
-  ui.trayR = tray('right', yes);
-  ui.undo = el('button.round', { 'aria-label': 'Undo', onclick: () => undo() }, icon('undo'));
-  ui.later = el('button.round', { 'aria-label': 'Later — put at the bottom', onclick: () => commit('later') }, icon('later'));
+  ui.undo = el('button.round', { 'aria-label': 'Undo', title: 'Undo (Z)', onclick: () => undo() }, icon('undo'));
+  ui.later = el('button.round', { 'aria-label': 'Later — put at the bottom', title: 'Later (↑)', onclick: () => commit('later') }, icon('later'));
+  ui.tagBadge = el('span.badge');
+  ui.tag = el('button.round.tagbtn', { 'aria-label': 'Tags', title: 'Tags (T)', onclick: () => openTags() }, icon('tag'), ui.tagBadge);
+
+  let table, bottom;
+  if (!S.multi) {
+    const yes = node(n.yes), rest = node(n.rest);
+    ui.labelL = el('div.side-label.left', '← ' + rest.name);
+    ui.labelR = el('div.side-label.right', yes.name + ' →');
+    const trayL = tray(rest.id, 'left'), trayR = tray(yes.id, 'right');
+    table = el('div.table', ui.labelL, ui.labelR, ui.stack, ui.note);
+    bottom = el('footer.deck-bottom', trayL.el, el('div.deck-mid', ui.undo, ui.tag, ui.later), trayR.el);
+  } else {
+    ui.labelL = ui.labelR = null;
+    ui.severalBtn = el('button.pill', { type: 'button', 'aria-pressed': 'false', onclick: () => setSeveral(!S.several) }, el('span.pill-box'), 'Several');
+    ui.send = el('button.btn.primary.small.send', { type: 'button', onclick: () => sendPicked() }, icon('check'), el('span', 'Send'));
+    const rack = el('div.rack', { style: { '--cols': Math.min(4, S.kids.length <= 4 ? S.kids.length : Math.ceil(S.kids.length / Math.ceil(S.kids.length / 4))) } },
+      S.kids.map((k, i) => tray(k, 'slot', i + 1).el));
+    table = el('div.table', ui.stack, ui.note);
+    bottom = el('footer.deck-bottom.multi',
+      el('div.deck-mid', ui.undo, ui.tag, ui.later, el('span.mid-gap'), ui.severalBtn, ui.send),
+      rack);
+  }
 
   root.replaceChildren(
     el('header.deck-top',
       el('button.icon-btn', { 'aria-label': 'Back to desk', onclick: () => closeDeck() }, icon('back')),
-      el('div.deck-title', el('small', 'sorting'), el('span', title)),
+      el('div.deck-title', el('small', S.multi ? 'sorting into several piles' : 'sorting'), el('span', title)),
       el('div.deck-count', ui.count, 'left')),
     el('div.progress', ui.bar),
-    el('div.table', ui.labelL, ui.labelR, ui.stack, ui.note),
-    el('footer.deck-bottom', ui.trayL.el, el('div.deck-mid', ui.undo, ui.later), ui.trayR.el),
+    table, bottom,
   );
   window.addEventListener('keydown', onKey);
+  setSeveral(false);
   updateCounts();
 }
 
-function tray(side, nd) {
-  const well = el('div.tray-well', el('div.mini-arrow', icon(side === 'left' ? 'arrowL' : 'arrowR')));
+function tray(nodeId, kind, num) {
+  const nd = node(nodeId);
+  const well = el('div.tray-well', el('div.mini-arrow', kind === 'slot' ? el('span.tray-num', String(num)) : icon(kind === 'left' ? 'arrowL' : 'arrowR')));
   const count = el('div.tray-count', '0');
-  const b = el('button.tray', { class: side, 'aria-label': `Send to ${nd.name}`, onclick: () => commit(side === 'left' ? 'rest' : 'yes') },
-    well, el('div.tray-label.tape', nd.name), count);
-  const t = { el: b, well, count, side, nodeId: nd.id };
+  const b = el('button.tray', {
+    class: kind, 'aria-label': `Send to ${nd.name}`, 'data-node': nodeId,
+    onclick: () => (S.several ? togglePick(nodeId) : commit([nodeId])),
+  }, well, el('div.tray-label.tape', nd.name), count, kind === 'slot' ? el('span.pick-mark', icon('check')) : null);
+  const t = { el: b, well, count, nodeId, kind };
+  S.trays.set(nodeId, t);
   renderTray(t);
   return t;
 }
 
-function trayFor(dir) { return dir === 'yes' ? ui.trayR : ui.trayL; }
-
 function renderTray(t, landKey) {
-  const keys = S.trayKeys[t.side === 'left' ? 'rest' : 'yes'];
+  const keys = S.trayKeys.get(t.nodeId) || [];
   t.well.querySelectorAll('.print').forEach((p) => p.remove());
+  const spread = t.kind === 'slot' ? 10 : 18;
   keys.slice(-3).forEach((k, i, arr) => {
     const r = (hashRand(k, 7) - .5) * 26;
-    const x = (hashRand(k, 3) - .5) * 18, y = (hashRand(k, 5) - .5) * 8;
+    const x = (hashRand(k, 3) - .5) * spread, y = (hashRand(k, 5) - .5) * 8;
     const pr = printEl(k, { x: x.toFixed(1) + 'px', y: y.toFixed(1) + 'px', r: r.toFixed(1) + 'deg' });
     if (k === landKey && i === arr.length - 1) pr.classList.add('land');
     t.well.append(pr);
   });
+  setCount(t);
+}
+
+function setCount(t) {
   const c = countUnder(t.nodeId);
   if (t.count.textContent !== String(c)) {
     t.count.textContent = c;
@@ -111,6 +147,41 @@ function updateCounts() {
   ui.bar.style.width = (S.total ? (S.done / S.total) * 100 : 100) + '%';
   ui.undo.disabled = !S.undo.length;
   ui.later.disabled = left < 2;
+  ui.tag.disabled = !left;
+  const n = left ? tagsOf(S.queue[0]).length : 0;
+  ui.tagBadge.textContent = n || '';
+  ui.tagBadge.classList.toggle('show', n > 0);
+  if (ui.send) {
+    ui.send.classList.toggle('show', S.several && S.picked.size > 0);
+    ui.send.lastChild.textContent = S.picked.size > 1 ? `Send to ${S.picked.size}` : 'Send';
+  }
+}
+
+// ---------------------------------------------------------------- several-piles mode
+
+function setSeveral(on) {
+  if (!S.multi) return;
+  S.several = on;
+  S.picked.clear();
+  ui.severalBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  for (const t of S.trays.values()) t.el.classList.remove('picked');
+  $('#deck').classList.toggle('several', on);
+  updateCounts();
+}
+
+function togglePick(id) {
+  if (S.picked.has(id)) S.picked.delete(id); else S.picked.add(id);
+  S.trays.get(id).el.classList.toggle('picked', S.picked.has(id));
+  if (state.settings.haptics) vibrate(6);
+  updateCounts();
+}
+
+function sendPicked() {
+  if (!S.picked.size) return;
+  const ids = S.kids.filter((k) => S.picked.has(k));
+  S.picked.clear();
+  for (const t of S.trays.values()) t.el.classList.remove('picked');
+  commit(ids);
 }
 
 // ---------------------------------------------------------------- cards
@@ -136,12 +207,16 @@ function makeCard(key) {
   const p = byKey.get(key);
   const n = node(S.nodeId);
   const img = el('img', { alt: '', decoding: 'async', draggable: false });
+  const ctags = el('div.ctags');
   const card = el('div.card', { 'data-key': key },
     el('div.photo', img, el('div.noimg', 'No preview for this file type', el('br'), p.name)),
     el('div.caption', el('span', p.name.replace(/\.[^.]+$/, '')), el('small', fmtDate(p.mtime))),
-    el('div.stamp.yes', node(n.yes).name),
-    el('div.stamp.rest', node(n.rest).name),
+    ctags,
+    el('div.stamp.yes', S.multi ? '' : node(n.yes).name),
+    el('div.stamp.rest', S.multi ? '' : node(n.rest).name),
     el('div.stamp.later', 'later'));
+  renderCardTags(ctags, key);
+  ctags.querySelectorAll('.new').forEach((c) => c.classList.remove('new'));
   const known = p.w && p.h ? p.w / p.h : 0.75;
   fitCard(card, known);
   img.onload = () => {
@@ -173,14 +248,9 @@ function renderCards({ deal = false, enterFrom = null } = {}) {
   const fresh = [];
   want.forEach((k, i) => {
     let c = S.els.get(k);
-    if (!c) {
-      c = makeCard(k);
-      S.els.set(k, c);
-      fresh.push([c, i]);
-    }
+    if (!c) { c = makeCard(k); S.els.set(k, c); fresh.push([c, i]); }
     place(c, i);
   });
-  // DOM order bottom → top (z-index handles it, but keep order sane for a11y)
   [...want].reverse().forEach((k) => ui.stack.append(S.els.get(k)));
 
   for (const [c, i] of fresh) {
@@ -191,7 +261,7 @@ function renderCards({ deal = false, enterFrom = null } = {}) {
         { transform: getComputedStyle(c).transform },
       ], { duration: 650, delay: (VISIBLE - 1 - i) * 90, easing: 'cubic-bezier(.2,.9,.3,1.1)', fill: 'backwards' });
     } else if (enterFrom && i === 0) {
-      // handled by caller (undo)
+      // the caller animates it in
     } else if (i > 0) {
       c.animate([{ opacity: 0, transform: getComputedStyle(c).transform + ' translateY(16px)' }, { opacity: 1 }], { duration: 400, easing: 'ease-out' });
     }
@@ -204,14 +274,22 @@ function topCard() { return S && S.queue.length ? S.els.get(S.queue[0]) : null; 
 
 // ---------------------------------------------------------------- drag
 
+function trayAt(x, y) {
+  for (const t of S.trays.values()) {
+    const r = t.el.getBoundingClientRect();
+    if (x >= r.left - 6 && x <= r.right + 6 && y >= r.top - 10 && y <= r.bottom + 6) return t;
+  }
+  return null;
+}
+
 function attachDrag(card, key) {
-  let pid = null, sx = 0, sy = 0, dx = 0, dy = 0, t0 = 0, lx = 0, ly = 0, lt = 0, vx = 0, vy = 0, grabTop = true, armed = null;
+  let pid = null, sx = 0, sy = 0, dx = 0, dy = 0, t0 = 0, lx = 0, ly = 0, lt = 0, vx = 0, vy = 0, grabTop = true, armed = null, over = null;
 
   card.addEventListener('pointerdown', (e) => {
     if (pid !== null || card !== topCard() || (e.pointerType === 'mouse' && e.button !== 0)) return;
     pid = e.pointerId;
     card.setPointerCapture(pid);
-    sx = lx = e.clientX; sy = ly = e.clientY; t0 = lt = performance.now(); dx = dy = vx = vy = 0; armed = null;
+    sx = lx = e.clientX; sy = ly = e.clientY; t0 = lt = performance.now(); dx = dy = vx = vy = 0; armed = null; over = null;
     const r = card.getBoundingClientRect();
     grabTop = e.clientY - r.top < r.height * .55;
     card.classList.add('dragging');
@@ -226,10 +304,22 @@ function attachDrag(card, key) {
     vy = vy * .6 + ((e.clientY - ly) / dt) * .4;
     lx = e.clientX; ly = e.clientY; lt = now;
     const rot = card.__r * .25 + dx * .06 * (grabTop ? 1 : -1);
-    card.style.transform = `translate(${dx}px, ${dy}px) rotate(${rot}deg) scale(1.03)`;
-    feedback(card, dx, dy);
-    const a = decide(dx, dy, 0, 0);
-    if (a !== armed) { armed = a; if (a && state.settings.haptics) vibrate(8); }
+    if (S.multi) {
+      over = trayAt(e.clientX, e.clientY);
+      // Shrink the print as it nears the rack so it can be "posted" into a tray.
+      const rackTop = ui.stack.getBoundingClientRect().bottom;
+      const near = clamp(1 - (rackTop - e.clientY) / 160, 0, 1);
+      const sc = 1.03 - near * .68;
+      card.style.transform = `translate(${dx}px, ${dy}px) rotate(${rot * (1 - near * .6)}deg) scale(${sc})`;
+      multiFeedback(card, over, dy);
+      const a = over ? over.nodeId : null;
+      if (a !== armed) { armed = a; if (a && state.settings.haptics) vibrate(8); }
+    } else {
+      card.style.transform = `translate(${dx}px, ${dy}px) rotate(${rot}deg) scale(1.03)`;
+      feedback(card, dx, dy);
+      const a = decide(dx, dy, 0, 0);
+      if (a !== armed) { armed = a; if (a && state.settings.haptics) vibrate(8); }
+    }
   });
 
   const end = (e) => {
@@ -239,81 +329,105 @@ function attachDrag(card, key) {
     const dt = performance.now() - t0;
     if (Math.abs(dx) < 6 && Math.abs(dy) < 6 && dt < 350 && e.type === 'pointerup') {
       card.style.transform = '';
-      feedback(card, 0, 0);
+      clearFeedback(card);
       return openBig(key);
     }
-    const dir = e.type === 'pointerup' ? decide(dx, dy, vx, vy) : null;
-    if (dir) commit(dir, { card, vx, vy });
-    else {
-      card.style.transform = '';
-      feedback(card, 0, 0);
+    let dir = null;
+    if (e.type === 'pointerup') {
+      if (S.multi) dir = over ? [over.nodeId] : decideUp(dx, dy, vx, vy) ? 'later' : null;
+      else dir = decide(dx, dy, vx, vy);
     }
+    if (dir) commit(dir, { card, vx });
+    else { card.style.transform = ''; clearFeedback(card); }
   };
   card.addEventListener('pointerup', end);
   card.addEventListener('pointercancel', end);
 }
 
+function threshold() { return Math.min(120, stackBox().w * .28); }
+
+function decideUp(dx, dy, vx, vy) {
+  if (S.queue.length < 2) return false;
+  const th = threshold();
+  return (-dy > th * 1.1 && Math.abs(dy) > Math.abs(dx) * 1.2) || (-vy > 1.1 && Math.abs(vy) > Math.abs(vx) * 1.5 && -dy > 40);
+}
+
 function decide(dx, dy, vx, vy) {
-  const w = stackBox().w;
-  const th = Math.min(120, w * .28);
-  if (-dy > th * 1.1 && Math.abs(dy) > Math.abs(dx) * 1.2 && S.queue.length > 1) return 'later';
-  if (-vy > 1.1 && Math.abs(vy) > Math.abs(vx) * 1.5 && -dy > 40 && S.queue.length > 1) return 'later';
-  if (dx > th || (vx > .7 && dx > 30)) return 'yes';
-  if (dx < -th || (vx < -.7 && dx < -30)) return 'rest';
+  if (decideUp(dx, dy, vx, vy)) return 'later';
+  const th = threshold();
+  const n = node(S.nodeId);
+  if (dx > th || (vx > .7 && dx > 30)) return [n.yes];
+  if (dx < -th || (vx < -.7 && dx < -30)) return [n.rest];
   return null;
 }
 
 function feedback(card, dx, dy) {
-  const th = Math.min(120, stackBox().w * .28);
+  const th = threshold();
   const py = Math.abs(dy) > Math.abs(dx) && dy < 0 ? clamp(-dy / th, 0, 1) : 0;
   const pr = py ? 0 : clamp(dx / th, 0, 1);
   const pl = py ? 0 : clamp(-dx / th, 0, 1);
   setStamp(card.querySelector('.stamp.yes'), pr);
   setStamp(card.querySelector('.stamp.rest'), pl);
   setStamp(card.querySelector('.stamp.later'), py);
-  ui.trayR.el.style.setProperty('--hot', pr.toFixed(2));
-  ui.trayL.el.style.setProperty('--hot', pl.toFixed(2));
+  const n = node(S.nodeId);
+  S.trays.get(n.yes).el.style.setProperty('--hot', pr.toFixed(2));
+  S.trays.get(n.rest).el.style.setProperty('--hot', pl.toFixed(2));
   ui.labelR.classList.toggle('hot', pr > .5);
   ui.labelL.classList.toggle('hot', pl > .5);
+}
+
+function multiFeedback(card, over, dy) {
+  const stamp = card.querySelector('.stamp.yes');
+  if (over) stamp.textContent = node(over.nodeId).name;
+  setStamp(stamp, over ? 1 : 0);
+  setStamp(card.querySelector('.stamp.later'), !over && dy < 0 ? clamp(-dy / threshold(), 0, 1) : 0);
+  for (const t of S.trays.values()) t.el.style.setProperty('--hot', t === over ? 1 : 0);
+}
+
+function clearFeedback(card) {
+  card.querySelectorAll('.stamp').forEach((s) => setStamp(s, 0));
+  for (const t of S.trays.values()) t.el.style.setProperty('--hot', 0);
+  ui.labelR?.classList.remove('hot'); ui.labelL?.classList.remove('hot');
 }
 function setStamp(s, p) { s.style.opacity = p < .15 ? 0 : Math.min(1, (p - .15) * 1.6).toFixed(2); s.style.setProperty('--p', p.toFixed(2)); }
 
 // ---------------------------------------------------------------- actions
 
+/** dir: 'later' or an array of destination pile ids. */
 export function commit(dir, { card = null, vx = 0 } = {}) {
   if (!S || !S.queue.length) return;
   if (dir === 'later' && S.queue.length < 2) return;
   const key = S.queue[0];
   card = card || S.els.get(key);
-  const n = node(S.nodeId);
-  if (state.settings.haptics) vibrate(dir === 'later' ? 10 : 16);
+  if (state.settings.haptics) vibrate(dir === 'later' ? 10 : Array.isArray(dir) && dir.length > 1 ? [12, 40, 12] : 16);
 
-  if (!card.classList.contains('dragging') && !card.style.transform) {
-    // button / key press: show the stamp briefly so it still feels like a decision
-    feedback(card, dir === 'yes' ? 200 : dir === 'rest' ? -200 : 0, dir === 'later' ? -200 : 0);
-  }
+  if (!card.classList.contains('dragging') && !card.style.transform && Array.isArray(dir)) {
+    // button / key press: show the stamp so it still feels like a decision
+    const n = node(S.nodeId);
+    if (!S.multi) feedback(card, dir[0] === n.yes ? 200 : -200, 0);
+    else {
+      const st = card.querySelector('.stamp.yes');
+      st.textContent = dir.map((d) => node(d).name).join(' + ');
+      setStamp(st, 1);
+    }
+  } else if (dir === 'later') setStamp(card.querySelector('.stamp.later'), 1);
 
   S.queue.shift();
   S.els.delete(key);
   if (dir === 'later') {
     S.queue.push(key);
     S.undo.push({ type: 'later', key });
-    flyAway(card, -1);
+    flyAway(card);
   } else {
-    const to = dir === 'yes' ? n.yes : n.rest;
-    move(key, to);
+    const prev = [...placesOf(key)];
+    relocate(key, S.nodeId, dir);
     S.done++;
-    S.undo.push({ type: 'move', key, from: S.nodeId, to, dir });
-    flyToTray(card, key, dir, vx);
+    S.undo.push({ type: 'move', key, prev, trays: dir });
+    flyToTrays(card, key, dir, vx);
   }
-  feedbackReset();
+  for (const t of S.trays.values()) t.el.style.setProperty('--hot', 0);
+  ui.labelR?.classList.remove('hot'); ui.labelL?.classList.remove('hot');
   renderCards();
-}
-
-function feedbackReset() {
-  ui.trayR.el.style.setProperty('--hot', 0);
-  ui.trayL.el.style.setProperty('--hot', 0);
-  ui.labelR.classList.remove('hot'); ui.labelL.classList.remove('hot');
 }
 
 /** Lift the card out of the stack into a fixed overlay so it can fly over everything. */
@@ -327,40 +441,45 @@ function detach(card) {
   Object.assign(card.style, { left: left + 'px', top: top + 'px', width: w + 'px', height: h + 'px', inset: 'auto', transform: tf === 'none' ? '' : tf });
   card.style.removeProperty('--shade');
   $('#layer').append(card);
-  return { cx: left + w / 2, cy: top + h / 2, w, h, tf: tf === 'none' ? 'none' : tf };
+  return { cx: left + w / 2, cy: top + h / 2, w, h, tf };
 }
 
-function flyToTray(card, key, dir, vx) {
-  const t = trayFor(dir);
+function flyToTrays(card, key, ids, vx) {
   const g = detach(card);
-  const wr = t.well.getBoundingClientRect();
-  const tx = wr.left + wr.width / 2 - g.cx;
-  const ty = wr.top + wr.height / 2 - g.cy;
-  const sc = 52 / g.w;
-  const sign = dir === 'yes' ? 1 : -1;
-  const rEnd = (hashRand(key, 7) - .5) * 26;
-  // Toss outward first (in the swipe direction), then drop onto the tray.
+  const cards = ids.map((_, i) => (i === 0 ? card : $('#layer').appendChild(card.cloneNode(true))));
   const m = new DOMMatrix(g.tf === 'none' ? undefined : g.tf);
-  const midX = m.e + sign * Math.max(40, Math.abs(vx) * 90);
-  const midY = Math.min(m.f, 0) - 30;
-  const anim = card.animate([
-    { transform: g.tf },
-    { transform: `translate(${midX}px, ${midY}px) rotate(${sign * 22}deg) scale(.82)`, offset: .38 },
-    { transform: `translate(${tx}px, ${ty}px) rotate(${rEnd}deg) scale(${sc})` },
-  ], { duration: 560, easing: 'cubic-bezier(.35,.6,.3,1)', fill: 'forwards' });
-  card.animate([{ boxShadow: getComputedStyle(card).boxShadow }, { boxShadow: '0 1px 2px rgba(0,0,0,.4)' }], { duration: 560, fill: 'forwards' });
-  const land = () => {
-    if (!S || !S.flying.has(key)) { card.remove(); return; }
-    S.flying.delete(key);
-    card.remove();
-    const tk = S.trayKeys[dir];
-    tk.push(key); if (tk.length > 6) tk.shift();
-    renderTray(t, key);
-  };
-  S.flying.set(key, { anim, card, finish: () => { anim.finish(); }, land });
-  anim.onfinish = land;
-  // pile counts update right away (feels snappier); the print appears on landing
-  t.count.textContent = countUnder(t.nodeId);
+  const flight = { cards, landed: 0 };
+  S.flying.set(key, flight);
+  ids.forEach((id, i) => {
+    const t = S.trays.get(id);
+    const c = cards[i];
+    const wr = t.well.getBoundingClientRect();
+    const tx = wr.left + wr.width / 2 - g.cx;
+    const ty = wr.top + wr.height / 2 - g.cy;
+    const sc = Math.min(52, wr.width * .5) / g.w;
+    const sign = Math.sign(tx) || 1;
+    const rEnd = (hashRand(key, 7) - .5) * 26;
+    // Toss outward first, then drop onto the tray. Copies fan out from the original.
+    const midX = m.e + sign * Math.max(40, Math.abs(vx) * 90) + i * sign * 24;
+    const midY = Math.min(m.f, 0) - 30 - i * 14;
+    const scaleNow = Math.hypot(m.a, m.b) || 1;
+    const midScale = Math.min(.82, scaleNow);
+    const anim = c.animate([
+      { transform: g.tf },
+      { transform: `translate(${midX}px, ${midY}px) rotate(${sign * (22 + i * 8)}deg) scale(${midScale})`, offset: .38 },
+      { transform: `translate(${tx}px, ${ty}px) rotate(${rEnd}deg) scale(${sc})` },
+    ], { duration: 560 + i * 90, easing: 'cubic-bezier(.35,.6,.3,1)', fill: 'forwards' });
+    c.animate([{ boxShadow: getComputedStyle(card).boxShadow }, { boxShadow: '0 1px 2px rgba(0,0,0,.4)' }], { duration: 560, fill: 'forwards' });
+    anim.onfinish = () => {
+      c.remove();
+      if (!S || S.flying.get(key) !== flight) return;
+      const tk = S.trayKeys.get(id);
+      tk.push(key); if (tk.length > 6) tk.shift();
+      renderTray(t, key);
+      if (++flight.landed === ids.length) S.flying.delete(key);
+    };
+    setCount(t); // counts update right away; the print appears on landing
+  });
 }
 
 function flyAway(card) {
@@ -381,21 +500,22 @@ export function undo() {
     S.queue.unshift(u.key);
     renderCards({ enterFrom: 'top' });
     const c = S.els.get(u.key);
-    c.animate([{ transform: `translateY(-80vh) rotate(-10deg)`, opacity: 0 }, { transform: getComputedStyle(c).transform, opacity: 1 }],
+    c.animate([{ transform: 'translateY(-80vh) rotate(-10deg)', opacity: 0 }, { transform: getComputedStyle(c).transform, opacity: 1 }],
       { duration: 480, easing: 'cubic-bezier(.2,.9,.3,1.15)' });
     return;
   }
-  // put it back on the pile it came from
+  // take it back out of the tray(s) and put it on top of the deck
   const f = S.flying.get(u.key);
-  if (f) { S.flying.delete(u.key); f.card.remove(); }
-  move(u.key, u.from);
+  if (f) { S.flying.delete(u.key); f.cards.forEach((c) => c.remove()); }
+  setPlaces(u.key, u.prev);
   S.done--;
-  const tk = S.trayKeys[u.dir];
-  const ti = tk.lastIndexOf(u.key);
-  if (ti >= 0) tk.splice(ti, 1);
-  const t = trayFor(u.dir);
-  const wr = t.well.getBoundingClientRect();
-  renderTray(t);
+  for (const id of u.trays) {
+    const tk = S.trayKeys.get(id);
+    const ti = tk.lastIndexOf(u.key);
+    if (ti >= 0) tk.splice(ti, 1);
+    renderTray(S.trays.get(id));
+  }
+  const wr = S.trays.get(u.trays[0]).well.getBoundingClientRect();
   S.queue.unshift(u.key);
   renderCards({ enterFrom: 'tray' });
   const c = S.els.get(u.key);
@@ -407,21 +527,43 @@ export function undo() {
   ], { duration: 520, easing: 'cubic-bezier(.2,.9,.3,1.12)' });
 }
 
+// ---------------------------------------------------------------- tags
+
+function openTags() {
+  if (!S || !S.queue.length) return;
+  const key = S.queue[0];
+  const card = S.els.get(key);
+  openTagRack(key, () => {
+    if (card?.isConnected) renderCardTags(card.querySelector('.ctags'), key);
+    updateCounts();
+  });
+}
+
+// ---------------------------------------------------------------- keyboard
+
 function onKey(e) {
   if (!S || document.querySelector('.sheet.open, .lightbox')) return;
   if (e.target.closest && e.target.closest('input, textarea')) return;
   const k = e.key;
-  if (k === 'ArrowRight') { e.preventDefault(); commit('yes'); }
-  else if (k === 'ArrowLeft') { e.preventDefault(); commit('rest'); }
-  else if (k === 'ArrowUp') { e.preventDefault(); commit('later'); }
+  const n = node(S.nodeId);
+  if (k === 'ArrowUp') { e.preventDefault(); commit('later'); }
   else if (k === 'Backspace' || k === 'z' || k === 'Z') { e.preventDefault(); undo(); }
-  else if (k === ' ' || k === 'Enter') { e.preventDefault(); if (S.queue[0]) openBig(S.queue[0]); }
+  else if (k === 't' || k === 'T') { e.preventDefault(); openTags(); }
   else if (k === 'Escape') closeDeck();
+  else if (!S.multi && k === 'ArrowRight') { e.preventDefault(); commit([n.yes]); }
+  else if (!S.multi && k === 'ArrowLeft') { e.preventDefault(); commit([n.rest]); }
+  else if (S.multi && /^[1-9]$/.test(k) && S.kids[+k - 1]) {
+    e.preventDefault();
+    if (S.several) togglePick(S.kids[+k - 1]); else commit([S.kids[+k - 1]]);
+  } else if (S.multi && (k === 's' || k === 'S')) { e.preventDefault(); setSeveral(!S.several); }
+  else if (S.multi && S.several && k === 'Enter') { e.preventDefault(); sendPicked(); }
+  else if (k === ' ' || k === 'Enter') { e.preventDefault(); if (S.queue[0]) openBig(S.queue[0]); }
 }
 
 function openBig(key) {
   const p = byKey.get(key);
-  lightbox(displayUrl(p), `${p.relPath}  ·  ${fmtDate(p.mtime)}`);
+  const tags = tagsOf(key);
+  lightbox(displayUrl(p), `${p.relPath}  ·  ${fmtDate(p.mtime)}${tags.length ? '  ·  🏷 ' + tags.join(', ') : ''}`);
 }
 
 // ---------------------------------------------------------------- finished pile
@@ -429,25 +571,23 @@ function openBig(key) {
 function showEmpty(empty) {
   ui.note.classList.toggle('show', empty);
   if (!empty) return;
-  const n = node(S.nodeId);
-  const yes = node(n.yes), rest = node(n.rest);
-  ui.note.replaceChildren(
-    el('h3', 'Pile sorted!'),
-    el('p', `${yes.name}: ${countUnder(yes.id)}  ·  ${rest.name}: ${countUnder(rest.id)}`));
+  const summary = S.kids.map((k) => `${node(k).name}: ${countUnder(k)}`).join('  ·  ');
+  ui.note.replaceChildren(el('h3', 'Pile sorted!'), el('p', summary));
   const btns = el('div.btns');
   const next = pendingPiles()[0];
   if (next) {
-    const nn = node(next);
     btns.append(el('button.btn.primary', { onclick: () => { const id = next; closeDeck(); setTimeout(() => openDeck(id), 380); } },
-      icon('play'), `Next: ${next === rootId() ? 'Photo box' : nn.name} (${at(next).length})`));
+      icon('play'), `Next: ${next === rootId() ? 'Photo box' : node(next).name} (${at(next).length})`));
   }
-  // Offer to add a level to a pile that just received photos
-  for (const c of [rest, yes]) {
-    if (isLeaf(c.id) && countUnder(c.id) > 1) {
+  // Offer to add a level to a pile that just received photos (the rest pile first)
+  const order = S.multi ? S.kids : [node(S.nodeId).rest, node(S.nodeId).yes];
+  for (const id of order) {
+    const c = node(id);
+    if (isLeaf(id) && countUnder(id) > 1) {
       btns.append(el('button.btn', {
         onclick: async () => {
-          const ok = await hooks.splitDialog(c.id);
-          if (ok) { closeDeck(); setTimeout(() => openDeck(c.id), 380); }
+          const ok = await hooks.splitDialog(id);
+          if (ok) { closeDeck(); setTimeout(() => openDeck(id), 380); }
         },
       }, icon('split'), `Add a level to “${c.name}”`));
       break;
@@ -466,4 +606,3 @@ export function relayout() {
     fitCard(c, img.naturalWidth ? img.naturalWidth / img.naturalHeight : (p.w && p.h ? p.w / p.h : .75));
   }
 }
-
