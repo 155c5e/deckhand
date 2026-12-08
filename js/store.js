@@ -149,6 +149,9 @@ function applyOut(n, cfg) {
   n.out = cfg.out === 'tag' ? 'tag' : 'folder';
   n.folderMode = cfg.folderMode === 'custom' && cleanPath(cfg.folderPath) ? 'custom' : 'sub';
   n.folderPath = n.folderMode === 'custom' ? cleanPath(cfg.folderPath, true) : '';
+  // a folder picked in pCloud: files go there even when the photos come from this device
+  n.cloud = n.folderMode === 'custom' && !!cfg.cloud;
+  if (n.cloud && !n.folderPath.startsWith('/')) n.folderPath = '/' + n.folderPath;
 }
 
 /** "/Pictures//Memes/ " → "/Pictures/Memes" (leading slash kept only if keepLead). */
@@ -272,7 +275,7 @@ export function folderOf(id, { flatten = true, asSplit = false } = {}) {
   for (const n of chain(id, asSplit)) {
     if (outOf(n) === 'tag') continue;
     if (n.folderMode === 'custom' && n.folderPath) {
-      cur = { anchor: n.folderPath.startsWith('/') ? 'root' : 'source', segs: n.folderPath.split('/').filter(Boolean) };
+      cur = { anchor: n.cloud ? 'cloud' : n.folderPath.startsWith('/') ? 'root' : 'source', segs: n.folderPath.split('/').filter(Boolean) };
     } else {
       cur = cur ? { ...cur, segs: [...cur.segs, safeName(n.name)] } : { anchor: 'base', segs: [safeName(n.name)] };
     }

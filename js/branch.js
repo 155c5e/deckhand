@@ -7,12 +7,14 @@
 import { el } from './util.js';
 import { state, node, folderOf, cleanPath, outOf, roleOf, configure, rootId } from './store.js';
 import { icon, sheet, toast } from './dialogs.js';
+import { choosePcloudFolder } from './pcloudui.js';
 import { basePath } from './apply.js';
 
 /** Human-readable folder path for a folderOf() result. */
 export function folderLabel(f) {
   if (!f) return '';
   if (f.anchor === 'base') return [...basePath(), ...f.segs].join('/');
+  if (f.anchor === 'cloud') return 'pCloud: /' + f.segs.join('/');
   return (f.anchor === 'root' ? '/' : '') + f.segs.join('/');
 }
 
@@ -27,7 +29,8 @@ function parentFolder(parentId) {
  * returns { el, value(), focus() }
  */
 export function branchEditor(opts) {
-  const cfg = { name: '', out: 'folder', folderMode: 'sub', folderPath: '', ...opts.cfg };
+  const cfg = { name: '', out: 'folder', folderMode: 'sub', folderPath: '', cloud: false, ...opts.cfg };
+  let cloud = !!cfg.cloud;
   const isPcloud = state.source?.type === 'pcloud';
   const nameIn = el('input', { type: 'text', value: cfg.name, placeholder: opts.placeholder || 'Pile name', autocomplete: 'off', 'aria-label': opts.nameLabel || 'Pile name' });
   const pathIn = el('input', { type: 'text', value: cfg.folderPath, placeholder: isPcloud ? 'e.g. Pictures/Memes  or  /Memes' : 'e.g. Pictures/Memes', autocomplete: 'off', 'aria-label': 'Folder path' });
@@ -38,10 +41,23 @@ export function branchEditor(opts) {
   const cusRadio = el('input', { type: 'radio', name: grp, checked: cfg.folderMode === 'custom' });
   const segFolder = el('button.seg', { type: 'button', onclick: () => setOut('folder') }, icon('folder'), 'Folder');
   const segTag = el('button.seg', { type: 'button', onclick: () => setOut('tag') }, icon('tag'), 'Tag');
+  const cloudTag = el('span.cloud-tag', icon('cloud'), 'pCloud',
+    isPcloud ? null : el('button.x', { type: 'button', 'aria-label': 'Use a path on this device instead', title: 'Not pCloud: a path on this device', onclick: (e) => { e.preventDefault(); cloud = false; draw(); pathIn.focus(); } }, icon('x')));
+  const pathHint = el('small');
+  const pickBtn = el('button.btn.small.pc-pick', { type: 'button', onclick: (e) => { e.preventDefault(); pick(); } }, icon('cloud'), 'Choose in pCloud…');
   const folderBox = el('div.branch-folder',
     el('label.radio', subRadio, el('span', el('b', 'Sub-folder of the parent'), subPrev)),
-    el('label.radio', cusRadio, el('span', el('b', 'Custom folder path'), pathIn,
-      el('small', isPcloud ? 'Inside the folder you opened. Start with / for the top of your pCloud.' : 'Inside the folder you opened (or the ZIP).'))));
+    el('label.radio', cusRadio, el('span', el('b', 'Custom folder path'), el('span.path-row', cloudTag, pathIn), pathHint, pickBtn)));
+  async function pick() {
+    const nm = nameIn.value.trim() || 'this pile';
+    const r = await choosePcloudFolder({ title: `Folder for “${nm}”`, ok: 'Use this folder', allowCreate: true, start: cloud ? pathIn.value : '/' });
+    if (!r) return;
+    if (r.path === '/') { toast('Pick a folder inside your pCloud, not the very top', { error: true }); return; }
+    pathIn.value = r.path;
+    cloud = true;
+    cusRadio.checked = true;
+    draw();
+  }
   const tagBox = el('div.branch-tag', icon('tag'), tagPrev);
   const box = el('div.branch',
     el('div.branch-row',
@@ -63,6 +79,11 @@ export function branchEditor(opts) {
     subPrev.textContent = (parent ? parent + '/' : '') + nm;
     tagPrev.textContent = `Files stay where they are and get the keyword “${nm}”.`;
     pathIn.classList.toggle('dim', !cusRadio.checked);
+    cloudTag.hidden = !cloud;
+    pathIn.placeholder = cloud ? '/Photos/Trips' : isPcloud ? 'e.g. Pictures/Memes  or  /Memes' : 'e.g. Pictures/Memes';
+    pathHint.textContent = cloud
+      ? (isPcloud ? 'A folder in your pCloud, counted from the top.' : 'A folder in your pCloud. The photos are uploaded there when you file away.')
+      : (isPcloud ? 'Inside the folder you opened. Start with / for the top of your pCloud.' : 'Inside the folder you opened (or the ZIP). Or pick a folder in your pCloud:');
   }
   [nameIn, pathIn].forEach((i) => i.addEventListener('input', draw));
   [subRadio, cusRadio].forEach((r) => r.addEventListener('change', () => { draw(); if (cusRadio.checked) pathIn.focus(); }));
@@ -78,6 +99,7 @@ export function branchEditor(opts) {
       out,
       folderMode: cusRadio.checked && cleanPath(pathIn.value) ? 'custom' : 'sub',
       folderPath: cusRadio.checked ? cleanPath(pathIn.value, true) : '',
+      cloud: cusRadio.checked && cloud && !!cleanPath(pathIn.value),
     }),
   };
 }
@@ -86,7 +108,7 @@ export function branchEditor(opts) {
 export function pileSettings(id) {
   const n = node(id);
   const role = roleOf(id);
-  const ed = branchEditor({ cfg: { name: n.name, out: outOf(n), folderMode: n.folderMode, folderPath: n.folderPath }, parentId: n.parent });
+  const ed = branchEditor({ cfg: { name: n.name, out: outOf(n), folderMode: n.folderMode, folderPath: n.folderPath, cloud: n.cloud }, parentId: n.parent });
   const body = el('div',
     role === 'pass' ? el('p.muted', '“The rest” piles that are split again don’t make a folder or a tag of their own — this setting applies if you remove the level below.') : null,
     ed.el);

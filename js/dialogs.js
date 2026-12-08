@@ -122,6 +122,11 @@ export function sheet({ title, body, actions = [], className = '', onClose, dism
   return api;
 }
 
+export async function withBusy(text, fn) {
+  const s = sheet({ title: text, body: el('div.spinner'), dismissable: false });
+  try { return await fn(); } finally { s.close(); }
+}
+
 /** Ask for one or more text fields. Resolves values object or null. */
 export function ask({ title, intro, fields, ok = 'OK' }) {
   return new Promise((resolve) => {

@@ -29,6 +29,11 @@ Every pile you make is either a **📁 folder** or a **🏷 tag**:
 - **Folder → sub-folder of the parent** (default): `Sorted/Main/Family`.
 - **Folder → custom path**: any path inside the folder you opened, e.g. `Archive/Misc`.
   On pCloud, start it with `/` to go from the top of your pCloud (`/Trips`).
+- **Folder → Choose in pCloud…**: browse your pCloud (connecting if needed, with *New folder
+  here*) and pick the folder. This works even when the photos come from your device: when you
+  file away they're uploaded into that pCloud folder with their tags. With *Open a folder* they're
+  then removed from the device folder (it's a move); with the ZIP option they're uploaded and left
+  out of the ZIP, and the originals stay put.
 - **Tag**: the photo isn't moved for this pile (it stays in the parent pile's folder, or where it
   is). The pile name is written into the file as a keyword instead.
 
@@ -162,6 +167,7 @@ js/main.js                  wiring: sources, pCloud connect, filing dialog, sett
 js/desk.js                  home screen: photo box, folder tree, pile menus, split dialog
 js/branch.js                the "folder or tag?" editor for a pile (sub-folder / custom path)
 js/session.js               Save button, pCloud session file, session backup/restore
+js/pcloudui.js              pCloud connect sheet and folder browser (source picker and pile folders)
 js/deck.js                  the deck: swipe & drag physics, stamps, trays, several-pile mode, undo
 js/tags.js                  the tag rack (side panel on wide screens, sheet on phones) and the tags on prints
 js/viewer.js                the viewer: filter by tags, contact sheet, big photo with swipe

@@ -14,9 +14,11 @@ export function basePath() {
 /** A folder destination as a path from the opened folder ('source') or from the top of pCloud ('root'). */
 function resolve(f) {
   if (f.anchor === 'base') return { from: 'source', segs: [...basePath(), ...f.segs] };
+  // a folder picked in pCloud: when sorting pCloud itself that's just "from the top"
+  if (f.anchor === 'cloud') return { from: state.source?.type === 'pcloud' ? 'root' : 'cloud', segs: f.segs };
   return { from: f.anchor, segs: f.segs };
 }
-export const destLabel = (d) => (d.from === 'root' ? '/' : '') + d.segs.join('/');
+export const destLabel = (d) => (d.from === 'cloud' ? 'pCloud: /' : d.from === 'root' ? '/' : '') + d.segs.join('/');
 
 /** Keywords for a photo: required tag-pile names, optionally folder-pile names, plus its own tags. */
 function keywords(places, extras, withFolders) {
@@ -35,7 +37,7 @@ export function plan(opts = {}) {
   const writeKw = opts.tags ?? state.settings.writeTags;
   const withFolders = opts.tagFolders ?? state.settings.tagFolders;
   const items = [];
-  let untouched = 0, copies = 0, tagged = 0, tagPiled = 0;
+  let untouched = 0, copies = 0, tagged = 0, tagPiled = 0, cloud = 0;
   const folders = new Map();
   for (const p of photos) {
     const places = placesOf(p.key);
@@ -54,12 +56,13 @@ export function plan(opts = {}) {
     const hasRequired = places.some((id) => keywordsOf(id).required.length);
     if (!dests.length && !tags.flat.length) { untouched++; continue; }
     if (dests.length > 1) copies++;
+    if (dests.some((d) => d.from === 'cloud')) cloud++;
     if (extras.length) tagged++;
     if (hasRequired) tagPiled++;
     items.push({ p, dests, tags: writeKw && tags.flat.length ? tags : null });
     for (const d of dests) { const f = destLabel(d); folders.set(f, (folders.get(f) || 0) + 1); }
   }
-  return { items, untouched, folders, copies, tagged, tagPiled };
+  return { items, untouched, folders, copies, tagged, tagPiled, cloud };
 }
 
 /** Where output goes for the current source. */
@@ -78,15 +81,18 @@ export async function run(opts) {
   // Only photos that will actually change: going into a folder, or getting keywords.
   const items = plan({ tags: opts.tags, tagFolders: opts.tagFolders }).items
     .filter((it) => (into && it.dests.length) || it.tags);
-  const res = { done: 0, failed: [], filedKeys: [], sidecars: 0, zip: null };
+  const res = { done: 0, failed: [], filedKeys: [], sidecars: 0, zip: null, uploaded: 0 };
   const zip = opts.dest === 'zip' ? new Zip() : null;
   const pc = opts.dest === 'pcloud' ? pcloudWriter() : null;
   const root = opts.dest === 'folder' ? local.dirHandle : opts.dest === 'copyto' ? opts.destDir : null;
+  const up = pc ? null : cloudUploader();
 
   for (let i = 0; i < items.length; i++) {
     if (opts.shouldStop?.()) break;
     const { p, tags } = items[i];
-    const dests = into ? items[i].dests : [];
+    const all = into ? items[i].dests : [];
+    const toCloud = all.filter((d) => d.from === 'cloud');
+    const dests = all.filter((d) => d.from !== 'cloud');
     opts.onProgress?.(i, items.length, p.name);
     try {
       let bytes = null, sidecar = null;
@@ -96,7 +102,13 @@ export async function run(opts) {
         if (!bytes) { sidecar = new TextEncoder().encode(xmpPacket(tags)); res.sidecars++; }
       }
 
-      if (zip) {
+      // Uploads into pCloud folders first: the original is only touched once they worked.
+      for (const d of toCloud) await up.file(p, d.segs, bytes, sidecar);
+      const cloudOnly = toCloud.length > 0 && !dests.length;
+
+      if (zip && cloudOnly) {
+        // nothing for the ZIP: this photo went to pCloud
+      } else if (zip) {
         let data = bytes, crc;
         if (!data) {
           data = await fileOf(p);
@@ -110,11 +122,15 @@ export async function run(opts) {
       } else if (pc) {
         await pc.file(p, opts.move ? dests : [], bytes, sidecar);
         if (opts.move && dests.length) res.filedKeys.push(p.key);
+      } else if (root && cloudOnly) {
+        // moved to pCloud: take it out of the device folder (a copy-to run leaves originals alone)
+        if (opts.dest === 'folder' && opts.move) { await p.dir.removeEntry(p.name); res.filedKeys.push(p.key); }
       } else if (root) {
         const mode = opts.dest === 'copyto' ? 'copy' : opts.move && dests.length ? 'move' : 'inplace';
         await localFile(p, root, dests.map((d) => d.segs), bytes, sidecar, mode);
         if (mode === 'move') res.filedKeys.push(p.key);
       }
+      if (toCloud.length) res.uploaded++;
       res.done++;
     } catch (e) {
       console.error(p.name, e);
@@ -179,6 +195,40 @@ async function localFile(p, root, dests, bytes, sidecar, mode) {
 }
 
 // ------------------------------------------------------------ pCloud
+
+/** Photos from this device going into folders picked in pCloud: uploaded (with tags, if any). */
+function cloudUploader() {
+  const folderIds = new Map();     // '/a/b' -> folderid
+  const names = new Map();         // folderid -> Set(lowercase names)
+  async function folderFor(segs) {
+    let id = 0, key = '';
+    for (const s of segs) {
+      key += '/' + s;
+      if (!folderIds.has(key)) folderIds.set(key, await pcloud.ensureFolder(id, s));
+      id = folderIds.get(key);
+    }
+    return id;
+  }
+  async function free(id, name) {
+    if (!names.has(id)) names.set(id, await pcloud.fileNames(id));
+    const set = names.get(id);
+    const [stem, ext] = splitExt(name);
+    let n = name;
+    for (let i = 2; set.has(n.toLowerCase()); i++) n = `${stem} (${i})${ext}`;
+    set.add(n.toLowerCase());
+    return n;
+  }
+  return {
+    async file(p, segs, bytes, sidecar) {
+      if (!pcloud.ok) throw new Error('Not connected to pCloud');
+      const id = await folderFor(segs);
+      const name = await free(id, p.name);
+      const blob = bytes ? new Blob([bytes], { type: p.type || 'image/jpeg' }) : await fileOf(p);
+      await pcloud.upload(id, name, blob, p.mtime);
+      if (sidecar) await pcloud.upload(id, splitExt(name)[0] + '.xmp', new Blob([sidecar], { type: 'application/rdf+xml' }));
+    },
+  };
+}
 
 function pcloudWriter() {
   const folderIds = new Map();     // 'a/b' -> folderid

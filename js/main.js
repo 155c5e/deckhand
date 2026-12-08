@@ -5,7 +5,8 @@ import { local, pcloud, releaseUrls } from './sources.js';
 import { initDesk, renderDesk, splitDialog } from './desk.js';
 import { initDeck, openDeck, deckOpen, relayout } from './deck.js';
 import { initViewer, openViewer } from './viewer.js';
-import { sheet, toast, icon, confirmBox } from './dialogs.js';
+import { sheet, toast, icon, confirmBox, withBusy } from './dialogs.js';
+import { connectPcloud as connectUi, browsePcloud } from './pcloudui.js';
 import { plan, run, target } from './apply.js';
 import { saveProgress, downloadSession, loadSessionFile, offerPcloudSession, savedLabel } from './session.js';
 
@@ -47,10 +48,6 @@ function useLoaded(list, source) {
   else toast(`${plural(list.length, 'photo')} on the desk${pend ? ` · ${pend} to sort` : ''}`);
 }
 
-async function withBusy(text, fn) {
-  const s = sheet({ title: text, body: el('div.spinner'), dismissable: false });
-  try { return await fn(); } finally { s.close(); }
-}
 
 function openSource() {
   const s = sheet({
@@ -105,85 +102,17 @@ async function reopenLocal() {
 
 // ---------------------------------------------------------------- pCloud
 
-function connectPcloud() {
-  const tokenIn = el('textarea', { placeholder: 'Paste your pCloud access token here', autocomplete: 'off', spellcheck: false, value: '' });
-  const idIn = el('input', { type: 'text', placeholder: 'Client ID', value: state.pcloud.clientId || '' });
-  const emailIn = el('input', { type: 'email', placeholder: 'you@example.com', autocomplete: 'username' });
-  const passIn = el('input', { type: 'password', autocomplete: 'current-password' });
-  const redirect = location.origin + location.pathname;
-
-  const s = sheet({
-    title: 'Connect pCloud',
-    body: el('div',
-      el('p.muted', 'Everything happens between this page and pCloud: your token is kept only in this browser.'),
-      el('label.field', el('span', 'Access token (API key)'), tokenIn),
-      el('button.btn.primary.wide', {
-        onclick: async () => {
-          if (!tokenIn.value.trim()) return tokenIn.focus();
-          try {
-            const u = await withBusy('Checking token…', () => pcloud.connect(tokenIn.value));
-            s.close(); toast(`Connected${u.email ? ' as ' + u.email : ''}`); pickPcloudFolder();
-          } catch (e) { toast(`pCloud said: ${e.message}`, { error: true }); }
-        },
-      }, icon('key'), 'Connect with token'),
-      el('details.more',
-        el('summary', 'Sign in with pCloud (OAuth)'),
-        el('p.muted', 'Create an app at ', el('b', 'docs.pcloud.com → My applications'), ', add this page as a redirect URI, then paste its Client ID here:'),
-        el('p', el('code', redirect)),
-        el('label.field', el('span', 'Client ID'), idIn),
-        el('button.btn.wide', { onclick: () => { if (idIn.value.trim()) pcloud.beginOAuth(idIn.value); else idIn.focus(); } }, icon('cloud'), 'Sign in with pCloud')),
-      el('details.more',
-        el('summary', 'Log in with email & password'),
-        el('p.muted', 'Your password goes straight to pCloud to get a token and is not saved. Doesn’t work with two-factor login.'),
-        el('label.field', el('span', 'Email'), emailIn),
-        el('label.field', el('span', 'Password'), passIn),
-        el('button.btn.wide', {
-          onclick: async () => {
-            try {
-              const u = await withBusy('Logging in…', () => pcloud.login(emailIn.value.trim(), passIn.value));
-              passIn.value = '';
-              s.close(); toast(`Connected as ${u.email}`); pickPcloudFolder();
-            } catch (e) { toast(`pCloud said: ${e.message}`, { error: true }); }
-          },
-        }, 'Log in'))),
-  });
-}
+function connectPcloud() { connectUi(() => pickPcloudFolder()); }
 
 async function pickPcloudFolder() {
-  let trail = [{ id: 0, name: 'pCloud' }];
-  const list = el('div.menu-list');
-  const crumbs = el('div.crumbs');
   const rec = el('input', { type: 'checkbox', checked: state.settings.recursive, onchange: (e) => { state.settings.recursive = e.target.checked; store.save(); } });
-  const s = sheet({
-    title: 'Choose a pCloud folder',
-    body: el('div', crumbs, list, el('label.check', rec, el('span', el('b', 'Include sub-folders'), el('small', `Skips the “${state.settings.baseFolder || 'Sorted'}” output folder.`)))),
-    actions: [{ label: 'Cancel' }, { label: 'Use this folder', primary: true, icon: 'check', onClick: () => { load(); } }],
+  const r = await browsePcloud({
+    footer: el('label.check', rec, el('span', el('b', 'Include sub-folders'), el('small', `Skips the “${state.settings.baseFolder || 'Sorted'}” output folder.`))),
   });
-
-  async function go(id, name, push = true) {
-    list.replaceChildren(el('div.spinner'));
-    try {
-      const { meta, folders } = await pcloud.subfolders(id);
-      if (push) {
-        const i = trail.findIndex((t) => t.id === id);
-        if (i >= 0) trail = trail.slice(0, i + 1); else trail.push({ id, name: meta.name || name });
-      }
-      crumbs.replaceChildren(...trail.map((t) => el('button', { onclick: () => go(t.id, t.name) }, t.id === 0 ? '/' : t.name)));
-      list.replaceChildren(...(folders.length ? folders.map((f) => el('button.menu-item', { onclick: () => go(f.folderid, f.name) }, icon('folder'), f.name))
-        : [el('p.muted', { style: { padding: '8px 10px' } }, 'No sub-folders here.')]));
-    } catch (e) {
-      list.replaceChildren(el('p.hand', `Couldn’t open that folder: ${e.message}`));
-      if (e.code === 1000 || e.code === 2000 || e.code === 2094) { pcloud.logout(); s.close(); connectPcloud(); }
-    }
-  }
-  async function load() {
-    const cur = trail[trail.length - 1];
-    const path = '/' + trail.slice(1).map((t) => t.name).join('/');
-    state.source = { type: 'pcloud', folderId: cur.id, path };
-    store.save();
-    await reloadPcloud();
-  }
-  go(0, 'pCloud');
+  if (!r) return;
+  state.source = { type: 'pcloud', folderId: r.id, path: r.path };
+  store.save();
+  await reloadPcloud();
 }
 
 async function reloadPcloud(quiet) {
@@ -226,6 +155,7 @@ function openApply() {
     if (pl.tagPiled && !tagCb.checked) warn.push(`🏷 ${plural(pl.tagPiled, 'photo is', 'photos are')} in tag piles. Without “Write tags” that sorting isn’t saved into the files at all.`);
     else if (pl.tagged && !tagCb.checked) warn.push(`🏷 ${plural(pl.tagged, 'photo has', 'photos have')} tags. Tick “Write tags” to save them into the files, or they stay only in this app.`);
     if (!moveCb.checked && !tagCb.checked) warn.push('Pick at least one: move or write tags.');
+    if (pl.cloud && moveCb.checked && !pcloud.ok) warn.push(`☁ ${plural(pl.cloud, 'photo goes', 'photos go')} to a pCloud folder. Connect pCloud first (button below).`);
     tagNote.textContent = warn.join(' ');
     tagNote.hidden = !tagNote.textContent;
   };
@@ -251,6 +181,12 @@ function openApply() {
     zip: 'Your browser can’t change files on this device, so you’ll get a ZIP containing the folders (and/or tagged copies). Unzip it wherever you like.',
   }[tgt];
 
+  const cloudNote = pl.cloud ? el('div',
+    el('p.muted', `☁ ${plural(pl.cloud, 'photo is', 'photos are')} in piles set to a pCloud folder. ${{
+      folder: 'They’re uploaded to pCloud (with their tags) and then removed from this folder.',
+      zip: 'They’re uploaded to pCloud (with their tags) and left out of the ZIP. The photos on this device aren’t touched.',
+    }[tgt] || ''}`),
+    pcloud.ok ? null : el('button.btn.small', { onclick: () => { s.close(); connectUi(() => openApply()); } }, icon('cloud'), 'Connect pCloud')) : null;
   const zipChoice = tgt === 'zip' && local.canPickDirectory ? el('div',
     el('label.check', el('input', { type: 'radio', name: 'zm', checked: true, onchange: () => { zipMode = 'zip'; } }), el('span', el('b', 'Download a ZIP'))),
     el('label.check', el('input', { type: 'radio', name: 'zm', onchange: () => { zipMode = 'copyto'; } }), el('span', el('b', 'Copy into a folder I choose'), el('small', 'The originals stay where they are.')))) : null;
@@ -269,11 +205,12 @@ function openApply() {
     folders, rootNote,
     el('h4', 'Where'),
     el('p.muted', where),
+    tgt === 'pcloud' ? null : cloudNote,
     zipChoice);
 
   const actions = () => [
     { label: 'Cancel' },
-    { label: 'File them away', primary: true, icon: 'folder', disabled: !plan({ tags: tagCb.checked, tagFolders: kwCb.checked }).items.length || (!moveCb.checked && !tagCb.checked), onClick: () => { go(); } },
+    { label: 'File them away', primary: true, icon: 'folder', disabled: !plan({ tags: tagCb.checked, tagFolders: kwCb.checked }).items.length || (!moveCb.checked && !tagCb.checked) || (tgt !== 'pcloud' && pl.cloud > 0 && moveCb.checked && !pcloud.ok), onClick: () => { go(); } },
   ];
   const s = sheet({ title: 'File them away', body, actions: actions() });
   drawFolders();
@@ -313,7 +250,7 @@ async function progress(opts) {
 
 function done(res) {
   const body = el('div',
-    el('p.hand', `${plural(res.done, 'photo')} done.${res.sidecars ? ` ${plural(res.sidecars, 'sidecar .xmp file')} written for formats that can’t hold tags.` : ''}`));
+    el('p.hand', `${plural(res.done, 'photo')} done.${res.uploaded ? ` ${plural(res.uploaded, 'photo')} uploaded to pCloud.` : ''}${res.sidecars ? ` ${plural(res.sidecars, 'sidecar .xmp file')} written for formats that can’t hold tags.` : ''}`));
   if (res.failed.length) {
     body.append(el('h4', `${res.failed.length} didn’t work`), el('div.log', res.failed.map((f) => el('div', `${f.name}: ${f.error}`))));
   }
