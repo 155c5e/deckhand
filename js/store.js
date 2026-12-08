@@ -8,8 +8,10 @@
 // A photo has one or more "places" (pile ids). On a split pile it is waiting to be sorted;
 // on an unsplit pile (a leaf) it is filed.
 //
-// Folder paths: "yes" and "pick" piles add a folder level; "rest" piles are pass-through,
-// except a rest pile that is a leaf, which becomes a folder itself. So
+// Each pile is either a FOLDER pile or a TAG pile:
+//  - folder: a sub-folder of its parent pile's folder (default), or a custom path you type.
+//  - tag:    no folder; the pile name is written into the file as a keyword, file stays put.
+// "rest" piles that are split further are pass-through (no folder, no keyword), so
 //   Main | Other → Memes | Other → Screenshots | Misc
 // gives folders  Main/  Memes/  Screenshots/  Misc/   (not Other/Other/Other/Misc).
 
@@ -17,7 +19,9 @@ import { uid, debounce, safeName } from './util.js';
 
 const KEY = 'deckhand.v1';
 
-export const DEFAULT_TAGS = ['needs-editing', 'wrong-date', 'favorite', 'duplicate', 'blurry', 'to-print', 'private'];
+export const DEFAULT_TAGS = ['needs-editing', 'wrong-date', 'favorite', 'nsfw', 'duplicate', 'blurry', 'to-print', 'private'];
+/** Tags with their own one-tap buttons in the deck. */
+export const QUICK = { fav: 'favorite', nsfw: 'nsfw' };
 
 const listeners = new Set();
 export const on = (fn) => { listeners.add(fn); return () => listeners.delete(fn); };
@@ -36,8 +40,11 @@ export const state = {
     nested: true,      // nested folders (Main/Family) vs flat (Family)
     baseFolder: 'Sorted',
     moveFiles: true,
-    writeTags: false,
+    writeTags: true,     // tag piles + your tags
+    tagFolders: false,   // also folder-pile names as keywords
+    blurNsfw: true,
   },
+  savedAt: 0,          // last explicit save (Save button)
   pcloud: { token: '', tokenType: 'access_token', host: 'api.pcloud.com', clientId: '' },
   source: null,        // { type:'local', label, hasHandle } | { type:'pcloud', folderId, path }
 };
@@ -65,23 +72,58 @@ export function load() {
       Object.assign(state.settings, s.settings || {});
       Object.assign(state.pcloud, s.pcloud || {});
       state.source = s.source || null;
+      state.savedAt = s.savedAt || 0;
     }
   } catch (e) { console.warn('state load failed', e); }
   if (!state.tree || !state.tree.nodes[state.tree.root]) freshTree();
   // older saves stored a single pile id per photo
   for (const [k, v] of Object.entries(state.assign)) if (typeof v === 'string') state.assign[k] = [v];
+  for (const t of Object.values(QUICK)) if (!state.tagList.includes(t)) state.tagList.push(t);
 }
 
-const persist = debounce(() => {
+function writeNow() {
   try {
     localStorage.setItem(KEY, JSON.stringify({
       tree: state.tree, assign: state.assign, tagList: state.tagList, photoTags: state.photoTags,
-      settings: state.settings, pcloud: state.pcloud, source: state.source,
+      settings: state.settings, pcloud: state.pcloud, source: state.source, savedAt: state.savedAt,
     }));
-  } catch (e) { console.warn('state save failed', e); }
-}, 250);
+    return true;
+  } catch (e) { console.warn('state save failed', e); return false; }
+}
+const persist = debounce(writeNow, 250);
 
 export function save() { persist(); }
+
+/** Save button: write immediately and stamp the time. */
+export function saveNow() { state.savedAt = Date.now(); return writeNow(); }
+
+/** Everything needed to resume a session elsewhere (no credentials). */
+export function exportSession() {
+  const keys = new Set(photos.map((p) => p.key));
+  const pick = (o) => Object.fromEntries(Object.entries(o).filter(([k]) => !keys.size || keys.has(k)));
+  return {
+    app: 'deckhand', version: 3, savedAt: state.savedAt || Date.now(),
+    source: state.source ? { ...state.source } : null,
+    tree: state.tree, assign: pick(state.assign), photoTags: pick(state.photoTags), tagList: state.tagList,
+  };
+}
+
+export function importSession(obj) {
+  if (!obj || obj.app !== 'deckhand' || !obj.tree?.nodes?.[obj.tree.root]) throw new Error('That isn’t a Deckhand session file.');
+  state.tree = obj.tree;
+  state.assign = {};
+  for (const [k, v] of Object.entries(obj.assign || {})) state.assign[k] = typeof v === 'string' ? [v] : v;
+  state.photoTags = obj.photoTags || {};
+  if (Array.isArray(obj.tagList)) state.tagList = obj.tagList;
+  for (const t of Object.values(QUICK)) if (!state.tagList.includes(t)) state.tagList.push(t);
+  state.savedAt = obj.savedAt || Date.now();
+  for (const p of photos) {
+    const valid = (state.assign[p.key] || []).filter((id) => state.tree.nodes[id]);
+    state.assign[p.key] = valid.length ? valid : [rootId()];
+  }
+  writeNow();
+  changed('tree');
+}
 export function changed(what) { index = null; save(); emit(what); }
 
 // ---------- tree ----------
@@ -92,34 +134,67 @@ export function kidsOf(id) { const n = node(id); return n.kids ? n.kids : n.yes 
 export const isLeaf = (id) => kidsOf(id).length === 0;
 export const isMulti = (id) => !!node(id).kids;
 
-function newNode(name, parent, side, fallback) {
-  const n = { id: 'n' + uid(), name: name.trim() || fallback, parent, side, yes: null, rest: null };
+/** cfg: a name, or { name, out: 'folder'|'tag', folderMode: 'sub'|'custom', folderPath } */
+const asCfg = (c) => (typeof c === 'string' ? { name: c } : c || {});
+
+function newNode(cfg, parent, side, fallback) {
+  cfg = asCfg(cfg);
+  const n = { id: 'n' + uid(), name: (cfg.name || '').trim() || fallback, parent, side, yes: null, rest: null };
+  applyOut(n, cfg);
   state.tree.nodes[n.id] = n;
   return n.id;
 }
 
-export function split(id, yesName, restName, silent) {
+function applyOut(n, cfg) {
+  n.out = cfg.out === 'tag' ? 'tag' : 'folder';
+  n.folderMode = cfg.folderMode === 'custom' && cleanPath(cfg.folderPath) ? 'custom' : 'sub';
+  n.folderPath = n.folderMode === 'custom' ? cleanPath(cfg.folderPath, true) : '';
+}
+
+/** "/Pictures//Memes/ " → "/Pictures/Memes" (leading slash kept only if keepLead). */
+export function cleanPath(p, keepLead = false) {
+  if (!p) return '';
+  const lead = keepLead && /^\s*\//.test(p);
+  const segs = String(p).split('/').map((x) => x.trim()).filter(Boolean).map(safeName);
+  return segs.length ? (lead ? '/' : '') + segs.join('/') : '';
+}
+
+export function split(id, yes, rest, silent) {
   const n = node(id);
   if (!isLeaf(id)) return;
-  n.yes = newNode(yesName, id, 'yes', 'Yes');
-  n.rest = newNode(restName, id, 'rest', 'Other');
+  n.yes = newNode(yes, id, 'yes', 'Yes');
+  n.rest = newNode(rest, id, 'rest', 'Other');
   if (!silent) changed('tree');
 }
 
 /** Split into several named piles (tap / drag to sort; one photo can go to several). */
-export function splitMulti(id, names) {
+export function splitMulti(id, cfgs) {
   const n = node(id);
   if (!isLeaf(id)) return;
-  const clean = [...new Set(names.map((s) => s.trim()).filter(Boolean))];
+  const seen = new Set();
+  const clean = cfgs.map(asCfg).filter((c) => {
+    const nm = (c.name || '').trim();
+    if (!nm || seen.has(nm)) return false;
+    seen.add(nm); return true;
+  });
   if (clean.length < 2) return;
-  n.kids = clean.map((nm) => newNode(nm, id, 'pick', 'Pile'));
+  n.kids = clean.map((c) => newNode(c, id, 'pick', 'Pile'));
   changed('tree');
 }
 
-export function addPick(id, name) {
+export function addPick(id, cfg) {
   const n = node(id);
-  if (!n.kids || !name.trim()) return;
-  n.kids.push(newNode(name, id, 'pick', 'Pile'));
+  cfg = asCfg(cfg);
+  if (!n.kids || !(cfg.name || '').trim()) return;
+  n.kids.push(newNode(cfg, id, 'pick', 'Pile'));
+  changed('tree');
+}
+
+/** Change a pile's name / folder-or-tag settings. */
+export function configure(id, cfg) {
+  const n = node(id);
+  if (cfg.name && cfg.name.trim()) n.name = cfg.name.trim();
+  applyOut(n, cfg);
   changed('tree');
 }
 
@@ -166,15 +241,54 @@ export function swapSides(id) {
 
 export function rename(id, name) { node(id).name = name.trim() || node(id).name; changed('tree'); }
 
-/** Folder segments for photos sitting on this pile. Empty = leave the photo where it is. */
-export function pathOf(id, full = false) {
-  const segs = [];
-  const leaf = isLeaf(id);
+/** Piles from the top down to `id` that mean something for a photo sitting on `id`
+ *  (skips the root and split "rest" piles, which are pass-through). */
+function chain(id, asSplit = false) {
+  const out = [];
+  const leaf = !asSplit && isLeaf(id);
   for (let n = node(id); n && n.parent; n = node(n.parent)) {
-    if (n.side === 'yes' || n.side === 'pick' || (n.id === id && leaf)) segs.unshift(safeName(n.name));
+    if (n.side === 'rest' && !(n.id === id && leaf)) continue;
+    out.unshift(n);
   }
-  if (!full && !state.settings.nested && segs.length) return [segs[segs.length - 1]];
-  return segs;
+  return out;
+}
+export const outOf = (n) => (n.out === 'tag' ? 'tag' : 'folder');
+/** Does this pile make a folder or a tag? 'pass' for split rest piles. */
+export function roleOf(id) {
+  const n = node(id);
+  if (!n.parent) return 'none';
+  if (n.side === 'rest' && !isLeaf(id)) return 'pass';
+  return outOf(n);
+}
+
+/**
+ * Where photos on this pile go: { anchor, segs } or null to leave them where they are.
+ * anchor 'base'   = inside the output folder (Sorted/…) in the opened folder
+ *        'source' = a custom path, relative to the opened folder
+ *        'root'   = a custom path starting with "/" (pCloud: from the top of your pCloud)
+ */
+export function folderOf(id, { flatten = true, asSplit = false } = {}) {
+  let cur = null;
+  for (const n of chain(id, asSplit)) {
+    if (outOf(n) === 'tag') continue;
+    if (n.folderMode === 'custom' && n.folderPath) {
+      cur = { anchor: n.folderPath.startsWith('/') ? 'root' : 'source', segs: n.folderPath.split('/').filter(Boolean) };
+    } else {
+      cur = cur ? { ...cur, segs: [...cur.segs, safeName(n.name)] } : { anchor: 'base', segs: [safeName(n.name)] };
+    }
+  }
+  if (cur && flatten && !state.settings.nested && cur.anchor === 'base') cur = { ...cur, segs: cur.segs.slice(-1) };
+  return cur;
+}
+
+/** Keyword chains for a photo on this pile.
+ *  all:      every meaningful pile name, e.g. ['Main','Family']
+ *  required: one chain per TAG pile (these must be written, or the sorting is lost) */
+export function keywordsOf(id) {
+  const names = chain(id).map((n) => n.name);
+  const required = [];
+  chain(id).forEach((n, i) => { if (outOf(n) === 'tag') required.push(names.slice(0, i + 1)); });
+  return { all: names, required };
 }
 
 /** All nodes depth-first, in display order. */
@@ -303,6 +417,13 @@ export function tagUsage() {
   const m = new Map(state.tagList.map((t) => [t, []]));
   for (const p of photos) for (const t of tagsOf(p.key)) { if (!m.has(t)) m.set(t, []); m.get(t).push(p.key); }
   return m;
+}
+
+/** Photos in tag piles that would lose their sorting if tags aren't written. */
+export function needsTagWrite() {
+  let n = 0;
+  for (const p of photos) if (placesOf(p.key).some((id) => keywordsOf(id).required.length)) n++;
+  return n;
 }
 
 export function resetAll() {

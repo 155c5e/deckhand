@@ -1,9 +1,9 @@
 // "File them away": move photos into folders and/or write tags, for every kind of source.
 // A photo that sits in several piles is moved into the first folder and copied into the others.
 
-import { state, photos, pathOf, placesOf, tagsOf } from './store.js';
+import { state, photos, placesOf, tagsOf, folderOf, keywordsOf } from './store.js';
 import { pcloud, local, fileOf, readBytes } from './sources.js';
-import { writeTags, buildTags, xmpPacket } from './meta.js';
+import { writeTags, xmpPacket } from './meta.js';
 import { Zip } from './zip.js';
 import { safeName, splitExt, crc32 } from './util.js';
 
@@ -11,31 +11,55 @@ export function basePath() {
   return state.settings.baseFolder.split('/').map((s) => s.trim()).filter(Boolean).map(safeName);
 }
 
-/** What would happen, without doing anything. */
-export function plan() {
+/** A folder destination as a path from the opened folder ('source') or from the top of pCloud ('root'). */
+function resolve(f) {
+  if (f.anchor === 'base') return { from: 'source', segs: [...basePath(), ...f.segs] };
+  return { from: f.anchor, segs: f.segs };
+}
+export const destLabel = (d) => (d.from === 'root' ? '/' : '') + d.segs.join('/');
+
+/** Keywords for a photo: required tag-pile names, optionally folder-pile names, plus its own tags. */
+function keywords(places, extras, withFolders) {
+  const flat = new Set(), hier = new Set();
+  for (const id of places) {
+    const k = keywordsOf(id);
+    for (const ch of k.required) { flat.add(ch[ch.length - 1]); hier.add(ch.join('|')); }
+    if (withFolders && k.all.length) { k.all.forEach((n) => flat.add(n)); hier.add(k.all.join('|')); }
+  }
+  for (const t of extras) { flat.add(t); hier.add(t); }
+  return { flat: [...flat], hier: [...hier] };
+}
+
+/** What would happen, without doing anything. opts: { tags, tagFolders } (default: from settings) */
+export function plan(opts = {}) {
+  const writeKw = opts.tags ?? state.settings.writeTags;
+  const withFolders = opts.tagFolders ?? state.settings.tagFolders;
   const items = [];
-  let untouched = 0, copies = 0, tagged = 0;
+  let untouched = 0, copies = 0, tagged = 0, tagPiled = 0;
   const folders = new Map();
   for (const p of photos) {
     const places = placesOf(p.key);
     const seen = new Set();
-    const dirs = [];        // folder segment lists (respecting the nested setting)
-    const tagPaths = [];    // full hierarchy, for keywords
+    const dests = [];
     for (const id of places) {
-      const segs = pathOf(id);
-      if (!segs.length || seen.has(segs.join('/'))) continue;
-      seen.add(segs.join('/'));
-      dirs.push(segs);
-      tagPaths.push(pathOf(id, true));
+      const f = folderOf(id);
+      if (!f) continue;
+      const d = resolve(f);
+      const lbl = destLabel(d);
+      if (seen.has(lbl)) continue;
+      seen.add(lbl); dests.push(d);
     }
     const extras = tagsOf(p.key);
-    if (!dirs.length && !extras.length) { untouched++; continue; }
-    if (dirs.length > 1) copies++;
+    const tags = keywords(places, extras, withFolders);
+    const hasRequired = places.some((id) => keywordsOf(id).required.length);
+    if (!dests.length && !tags.flat.length) { untouched++; continue; }
+    if (dests.length > 1) copies++;
     if (extras.length) tagged++;
-    items.push({ p, dirs, tags: buildTags(tagPaths, extras) });
-    for (const d of dirs) { const f = d.join('/'); folders.set(f, (folders.get(f) || 0) + 1); }
+    if (hasRequired) tagPiled++;
+    items.push({ p, dests, tags: writeKw && tags.flat.length ? tags : null });
+    for (const d of dests) { const f = destLabel(d); folders.set(f, (folders.get(f) || 0) + 1); }
   }
-  return { items, untouched, folders, copies, tagged };
+  return { items, untouched, folders, copies, tagged, tagPiled };
 }
 
 /** Where output goes for the current source. */
@@ -50,10 +74,10 @@ export function target() {
  * returns { done, failed:[{name,error}], filedKeys:[], zip?:Blob, sidecars }
  */
 export async function run(opts) {
-  const base = basePath();
   const into = opts.move || opts.dest === 'copyto';
-  // Photos that only carry extra tags matter only when tags are being written.
-  const items = plan().items.filter((it) => (into && it.dirs.length) || opts.tags);
+  // Only photos that will actually change: going into a folder, or getting keywords.
+  const items = plan({ tags: opts.tags, tagFolders: opts.tagFolders }).items
+    .filter((it) => (into && it.dests.length) || it.tags);
   const res = { done: 0, failed: [], filedKeys: [], sidecars: 0, zip: null };
   const zip = opts.dest === 'zip' ? new Zip() : null;
   const pc = opts.dest === 'pcloud' ? pcloudWriter() : null;
@@ -61,13 +85,12 @@ export async function run(opts) {
 
   for (let i = 0; i < items.length; i++) {
     if (opts.shouldStop?.()) break;
-    const { p, dirs, tags } = items[i];
+    const { p, tags } = items[i];
+    const dests = into ? items[i].dests : [];
     opts.onProgress?.(i, items.length, p.name);
     try {
-      const dests = into ? dirs.map((d) => [...base, ...d]) : [];
-
       let bytes = null, sidecar = null;
-      if (opts.tags) {
+      if (tags) {
         const buf = await readBytes(p);
         bytes = writeTags(buf, tags);
         if (!bytes) { sidecar = new TextEncoder().encode(xmpPacket(tags)); res.sidecars++; }
@@ -79,8 +102,8 @@ export async function run(opts) {
           data = await fileOf(p);
           crc = crc32(new Uint8Array(await data.arrayBuffer()));
         }
-        for (const d of dests.length ? dests : [[]]) {
-          const dir = d.length ? d.join('/') + '/' : '';
+        for (const d of dests.length ? dests : [{ from: 'source', segs: [] }]) {
+          const dir = d.segs.length ? d.segs.join('/') + '/' : '';
           zip.add(dir + p.name, data, p.mtime, crc);
           if (sidecar) zip.add(dir + splitExt(p.name)[0] + '.xmp', sidecar, p.mtime);
         }
@@ -89,7 +112,7 @@ export async function run(opts) {
         if (opts.move && dests.length) res.filedKeys.push(p.key);
       } else if (root) {
         const mode = opts.dest === 'copyto' ? 'copy' : opts.move && dests.length ? 'move' : 'inplace';
-        await localFile(p, root, dests, bytes, sidecar, mode);
+        await localFile(p, root, dests.map((d) => d.segs), bytes, sidecar, mode);
         if (mode === 'move') res.filedKeys.push(p.key);
       }
       res.done++;
@@ -162,9 +185,9 @@ function pcloudWriter() {
   const names = new Map();         // folderid -> Set(lowercase names)
   const rootId = state.source.folderId;
 
-  async function folderFor(segs) {
-    let id = rootId, key = '';
-    for (const s of segs) {
+  async function folderFor(d) {
+    let id = d.from === 'root' ? 0 : rootId, key = d.from + ':';
+    for (const s of d.segs) {
       key += '/' + s;
       if (!folderIds.has(key)) folderIds.set(key, await pcloud.ensureFolder(id, s));
       id = folderIds.get(key);

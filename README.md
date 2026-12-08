@@ -22,6 +22,18 @@ The "rest" piles don't create nested folders, so the tree above gives you
 `Sorted/Main`, `Sorted/Memes`, `Sorted/Screenshots` and `Sorted/Miscellaneous`.
 Splitting a named pile does nest: Main → Family gives `Sorted/Main/Family`.
 
+### Folder or tag: per pile
+
+Every pile you make is either a **📁 folder** or a **🏷 tag**:
+
+- **Folder → sub-folder of the parent** (default): `Sorted/Main/Family`.
+- **Folder → custom path**: any path inside the folder you opened, e.g. `Archive/Misc`.
+  On pCloud, start it with `/` to go from the top of your pCloud (`/Trips`).
+- **Tag**: the photo isn't moved for this pile (it stays in the parent pile's folder, or where it
+  is). The pile name is written into the file as a keyword instead.
+
+Set it when you split a pile, or change it later from the pile's **⋯ → Name, folder or tag…**
+
 ### Several piles at once
 
 When you split a pile you can pick **Two piles** (swipe right / left, as above) or
@@ -39,23 +51,50 @@ you add. Tags are separate from piles. They hang on the print while you sort, sh
 cork board on the desk (tap one to see its photos), and are written into the files as keywords
 when you file away with **Write tags**. Edit the list from the desk's cork board.
 
+### ♥ and NSFW
+
+Next to undo and later there are two quick buttons: **♥** tags the photo `favorite` and **18+**
+tags it `nsfw` (keys **H** and **N**). The print gets a sticker, and NSFW thumbnails are blurred on
+the desk and in the trays (switch that off in Settings).
+
+### Pile size
+
+Piles look as thick as they are: the deck has paper edges under the top print that thin out as
+you sort, and the trays and the little stacks on the desk grow as photos land in them.
+
 | Gesture | Does |
 |---|---|
 | Swipe / tap right tray / → | named pile |
 | Swipe / tap left tray / ← | the rest |
 | Swipe up / ↑ button / ↑ | later (bottom of the deck) |
+| ♥ button / H | favourite |
+| 18+ button / N | NSFW |
 | Tag button / T (1–9 inside the rack) | tags |
 | Tap tray / drag onto tray / 1–9 | several-pile decks |
 | S, then trays, then Enter | send to several piles |
 | ↶ button / Z | undo |
 | Tap card / Space | view big |
 | Android back | close sheet / leave deck |
+| 💾 button / Ctrl+S | save progress |
 
-Your piles and decisions are saved in the browser, so you can stop and pick up later.
+### Saving progress
+
+Your piles and decisions are kept in the browser as you go. The **💾 Save** button (on the desk and
+in the deck) makes a checkpoint without filing anything:
+
+- always saved in this browser;
+- with pCloud, also uploaded as `.deckhand-session.json` into the folder you're sorting. Open the
+  same folder on another device and it offers to **resume** that session;
+- **Backup file** / *Settings → Download session file* gives you a JSON you can load again with
+  *Load session file*.
+
+Nothing touches your photos until you press **File away**.
 
 ## Filing away
 
-**File away** can **move into folders**, **write tags**, or both.
+**File away** can **move into folders**, **write tags**, or both. Tags written are: tag piles,
+♥ favourite, NSFW and your own tags. Tick *Also add folder-pile names as keywords* to tag folder
+piles too.
 
 Tags are written into the file without touching anything else. Camera data, dates and GPS
 are kept, and existing keywords are merged, not replaced:
@@ -107,7 +146,9 @@ repo, then *Settings → Pages → Deploy from branch*. Open it in Chrome on And
 ```
 index.html, styles.css      app shell and the whole skeuomorphic look
 js/main.js                  wiring: sources, pCloud connect, filing dialog, settings
-js/desk.js                  home screen: photo box, folder tree, pile menus
+js/desk.js                  home screen: photo box, folder tree, pile menus, split dialog
+js/branch.js                the "folder or tag?" editor for a pile (sub-folder / custom path)
+js/session.js               Save button, pCloud session file, session backup/restore
 js/deck.js                  the deck: swipe & drag physics, stamps, trays, several-pile mode, undo
 js/tags.js                  the tag rack (luggage tags) and the tags tied onto prints
 js/store.js                 sorting tree, assignments, persistence

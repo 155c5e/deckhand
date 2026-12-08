@@ -5,7 +5,8 @@ import { local, pcloud, releaseUrls } from './sources.js';
 import { initDesk, renderDesk, splitDialog } from './desk.js';
 import { initDeck, openDeck, deckOpen, relayout } from './deck.js';
 import { sheet, toast, icon, confirmBox } from './dialogs.js';
-import { plan, run, target, basePath } from './apply.js';
+import { plan, run, target } from './apply.js';
+import { saveProgress, downloadSession, loadSessionFile, offerPcloudSession, savedLabel } from './session.js';
 
 store.load();
 
@@ -14,6 +15,9 @@ initDeck({ onClose: () => renderDesk(), splitDialog });
 on(() => { if (!deckOpen()) renderDesk(); });
 renderDesk();
 window.addEventListener('resize', debounce(() => relayout(), 150));
+window.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && (e.key === 's' || e.key === 'S') && !deckOpen()) { e.preventDefault(); saveProgress(); }
+});
 
 // ---------------------------------------------------------------- startup
 
@@ -186,6 +190,7 @@ async function reloadPcloud(quiet) {
   try {
     const r = await withBusy('Fetching photo list from pCloud…', () => pcloud.loadPhotos(src.folderId, state.settings.recursive));
     useLoaded(r.photos, { type: 'pcloud', folderId: src.folderId, path: src.path || r.path });
+    offerPcloudSession(r.session);
   } catch (e) {
     toast(`pCloud: ${e.message}`, { error: true });
     if (!quiet && (e.code === 1000 || e.code === 2000 || e.code === 2094)) connectPcloud();
@@ -201,20 +206,25 @@ function openApply() {
   const moveCb = el('input', { type: 'checkbox', checked: state.settings.moveFiles });
   const tagCb = el('input', { type: 'checkbox', checked: state.settings.writeTags });
   const nestCb = el('input', { type: 'checkbox', checked: state.settings.nested });
+  const kwCb = el('input', { type: 'checkbox', checked: state.settings.tagFolders });
   let zipMode = 'zip';
 
   const folders = el('ul.folder-list');
   const drawFolders = () => {
     const pl2 = plan();
-    const b = basePath();
-    folders.replaceChildren(...[...pl2.folders].sort((a, b2) => a[0].localeCompare(b2[0])).map(([f, n]) =>
-      el('li', el('span', '📁 ' + [...b, f].join('/')), el('span', n))));
+    const list = [...pl2.folders].sort((a, b2) => a[0].localeCompare(b2[0]));
+    folders.replaceChildren(...list.map(([f, n]) => el('li', el('span', '📁 ' + (f || '(the folder you opened)')), el('span', n))));
+    if (!list.length) folders.append(el('li.muted', el('span', 'No folder piles: every pile is a tag.')));
+    rootNote.hidden = tgt === 'pcloud' || !list.some(([f]) => f.startsWith('/'));
   };
+  const rootNote = el('p.muted', { hidden: true }, 'Paths starting with / are pCloud top-level folders. Here they are made inside the folder you opened (or the ZIP).');
   const tagNote = el('p.tag-warn');
   const drawTagNote = () => {
-    tagNote.textContent = pl.tagged && !tagCb.checked
-      ? `🏷 ${plural(pl.tagged, 'photo has', 'photos have')} tags. Tick “Write tags” to save them into the files, or they stay only in this app.`
-      : '';
+    const warn = [];
+    if (pl.tagPiled && !tagCb.checked) warn.push(`🏷 ${plural(pl.tagPiled, 'photo is', 'photos are')} in tag piles. Without “Write tags” that sorting isn’t saved into the files at all.`);
+    else if (pl.tagged && !tagCb.checked) warn.push(`🏷 ${plural(pl.tagged, 'photo has', 'photos have')} tags. Tick “Write tags” to save them into the files, or they stay only in this app.`);
+    if (!moveCb.checked && !tagCb.checked) warn.push('Pick at least one: move or write tags.');
+    tagNote.textContent = warn.join(' ');
     tagNote.hidden = !tagNote.textContent;
   };
   drawTagNote();
@@ -224,11 +234,14 @@ function openApply() {
     state.settings.moveFiles = moveCb.checked;
     state.settings.writeTags = tagCb.checked;
     state.settings.nested = nestCb.checked;
+    state.settings.tagFolders = kwCb.checked;
+    kwRow.hidden = !tagCb.checked;
     store.save();
     drawFolders();
     s.setActions(actions());
   };
-  [base, moveCb, tagCb, nestCb].forEach((i) => i.addEventListener('input', sync));
+  [base, moveCb, tagCb, nestCb, kwCb].forEach((i) => i.addEventListener('input', sync));
+  const kwRow = el('label.check.sub', { hidden: !tagCb.checked }, kwCb, el('span', el('b', 'Also add folder-pile names as keywords'), el('small', 'e.g. a photo in Main/Family also gets “Main” and “Family”. Tag piles and your own tags are always written.')));
 
   const where = {
     pcloud: `Folders are created in pCloud under ${state.source?.path || '/'}${state.source?.path === '/' ? '' : '/'}…  Files are moved, not copied. Tagged files are re-uploaded with the same name and date (pCloud keeps the previous version).`,
@@ -245,25 +258,26 @@ function openApply() {
     pl.copies ? el('p.muted', `${plural(pl.copies, 'photo')} ${pl.copies === 1 ? 'is' : 'are'} in more than one pile: moved into the first folder and copied into the others.`) : null,
     tagNote,
     el('h4', 'What to do'),
-    el('label.check', moveCb, el('span', el('b', 'Move into folders'), el('small', 'One folder per pile.'))),
-    el('label.check', tagCb, el('span', el('b', 'Write tags into the files'), el('small', 'Pile names and your tags (needs-editing, wrong-date…) become keywords (EXIF XPKeywords + XMP). Windows Explorer, Lightroom, digiKam and others can search and filter by them. Formats that can’t hold tags (HEIC, WebP…) get a .xmp sidecar.'))),
+    el('label.check', moveCb, el('span', el('b', 'Move into folders'), el('small', 'Folder piles go to their folder (set per pile on the desk: ⋯ → Name, folder or tag).'))),
+    el('label.check', tagCb, el('span', el('b', 'Write tags into the files'), el('small', 'Tag piles, ♥ favourite, NSFW and your tags (needs-editing, wrong-date…) become keywords (EXIF XPKeywords + XMP). Windows Explorer, Lightroom, digiKam and others can search and filter by them. Formats that can’t hold tags (HEIC, WebP…) get a .xmp sidecar.'))),
+    kwRow,
     el('h4', 'Folders'),
-    el('label.field', el('span', 'Put the pile folders inside'), base),
-    el('label.check', nestCb, el('span', el('b', 'Nested folders'), el('small', 'Main/Family instead of just Family.'))),
-    folders,
+    el('label.field', el('span', 'Sub-folder piles go inside'), base),
+    el('label.check', nestCb, el('span', el('b', 'Nested folders'), el('small', 'Main/Family instead of just Family. Custom folder paths are used exactly as typed.'))),
+    folders, rootNote,
     el('h4', 'Where'),
     el('p.muted', where),
     zipChoice);
 
   const actions = () => [
     { label: 'Cancel' },
-    { label: 'File them away', primary: true, icon: 'folder', disabled: !pl.items.length || (!moveCb.checked && !tagCb.checked), onClick: () => { go(); } },
+    { label: 'File them away', primary: true, icon: 'folder', disabled: !plan({ tags: tagCb.checked, tagFolders: kwCb.checked }).items.length || (!moveCb.checked && !tagCb.checked), onClick: () => { go(); } },
   ];
   const s = sheet({ title: 'File them away', body, actions: actions() });
   drawFolders();
 
   async function go() {
-    const opts = { move: moveCb.checked, tags: tagCb.checked, dest: tgt === 'zip' ? zipMode : tgt };
+    const opts = { move: moveCb.checked, tags: tagCb.checked, tagFolders: kwCb.checked, dest: tgt === 'zip' ? zipMode : tgt };
     if (opts.dest === 'copyto') {
       try { opts.destDir = await window.showDirectoryPicker({ id: 'deckhand-out', mode: 'readwrite' }); }
       catch { return; }
@@ -328,8 +342,15 @@ function openSettings() {
       el('label.field', el('span', 'Deck order'), order),
       cb('haptics', 'Vibrate on swipe'),
       cb('showNames', 'Show file names on prints'),
+      cb('blurNsfw', 'Blur NSFW thumbnails', 'On the desk, in trays and when browsing piles. The deck itself always shows the photo.'),
+      el('h4', 'Saved progress'),
+      el('p.muted', `${savedLabel()}. Sorting is kept in this browser as you go. Save also puts a copy in your pCloud folder (.deckhand-session.json) so another device can pick it up. Nothing is filed until you press File away.`),
+      el('div.src-actions',
+        el('button.btn.small', { onclick: () => saveProgress() }, icon('save'), 'Save now'),
+        el('button.btn.small', { onclick: () => downloadSession() }, icon('download'), 'Download session file'),
+        el('button.btn.small', { onclick: () => loadSessionFile() }, icon('refresh'), 'Load session file')),
       el('h4', 'Gestures'),
-      el('p.muted', 'Two-way piles: swipe right → named pile, left → the rest. Several piles: tap a tray or drag the print onto it; turn on “Several” to pick more than one. Everywhere: swipe up → later, tap → view big, tag button → tags. Keyboard: ← → ↑, 1–9 for trays, S for Several, T for tags, Z to undo, Space to view.'),
+      el('p.muted', 'Two-way piles: swipe right → named pile, left → the rest. Several piles: tap a tray or drag the print onto it; turn on “Several” to pick more than one. Everywhere: swipe up → later, tap → view big, ♥ → favourite, 18+ → NSFW, tag button → more tags. Keyboard: ← → ↑, 1–9 for trays, S for Several, H for ♥, N for NSFW, T for tags, Z to undo, Space to view, Ctrl+S to save.'),
       el('h4', 'pCloud'),
       el('p.muted', pcloud.ok ? `Connected (${state.pcloud.host === 'eapi.pcloud.com' ? 'EU' : 'US'} region).` : 'Not connected.'),
       pcloud.ok ? el('button.btn.small', { onclick: () => { pcloud.logout(); toast('Disconnected from pCloud'); } }, icon('logout'), 'Disconnect') : null,

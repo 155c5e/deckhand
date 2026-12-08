@@ -1,14 +1,15 @@
 // The desk: where your photo box, the tree of manila folders and the tag shelf live.
 
-import { el, $, plural, hashRand, fmtDate, fmtBytes } from './util.js';
+import { el, $, plural, hashRand, fmtDate, fmtBytes, pileDepth } from './util.js';
 import {
-  state, photos, byKey, node, rootId, isLeaf, isMulti, kidsOf, at, countUnder, pathOf, split, splitMulti,
-  unsplit, swapSides, addPick, removePick, rename, walkTree, pendingPiles, totalPending, keysUnder,
-  relocate, placesOf, inSubtree, changed, tagsOf, toggleTag, tagUsage,
+  state, photos, byKey, node, rootId, isLeaf, isMulti, kidsOf, at, countUnder, split, splitMulti,
+  unsplit, swapSides, addPick, removePick, walkTree, pendingPiles, totalPending, keysUnder,
+  relocate, placesOf, inSubtree, changed, tagsOf, toggleTag, tagUsage, folderOf, roleOf, QUICK,
 } from './store.js';
 import { thumbUrl, thumbUrlSync, local, displayUrlAsync } from './sources.js';
-import { icon, sheet, ask, confirmBox, toast, lightbox } from './dialogs.js';
-import { basePath } from './apply.js';
+import { icon, sheet, confirmBox, toast, lightbox } from './dialogs.js';
+import { branchEditor, pileSettings, folderLabel } from './branch.js';
+import { saveProgress, savedLabel } from './session.js';
 import { tagChip, openTagRack } from './tags.js';
 
 let actions = {}; // injected from main: openDeck, openSource, openApply, openSettings, reopenLocal, reloadPcloud
@@ -19,6 +20,7 @@ export function initDesk(a) {
   root.replaceChildren(
     el('header.topbar',
       el('div.plate', el('span.plate-title', 'Deckhand'), el('span.plate-sub', 'photo sorting desk')),
+      el('button.icon-btn.save-btn#desk-save', { 'aria-label': 'Save progress', title: 'Save progress (nothing is filed)', onclick: () => saveProgress() }, icon('save')),
       el('button.icon-btn', { 'aria-label': 'Settings', onclick: () => actions.openSettings() }, icon('gear'))),
     el('main.desk-scroll', el('div.desk-inner#desk-inner')),
     el('footer.dock#dock'),
@@ -31,6 +33,8 @@ export function renderDesk() {
   const scroll = inner.parentElement.scrollTop;
   inner.replaceChildren(sourceCard(), treeSection(), tagShelf(), deskNote());
   inner.parentElement.scrollTop = scroll;
+  const sv = $('#desk-save');
+  if (sv) sv.hidden = !photos.length && !state.source;
   renderDock();
 }
 
@@ -69,7 +73,9 @@ function sourceCard() {
     el('h2', 'Photo box'),
     el('div.src-line', icon(where[0]), el('span', where[1])),
     el('div.src-line', icon('images'), el('span', `${plural(photos.length, 'photo')} · ${fmtBytes(size)}`)),
+    el('div.src-line.saved-line', icon('save'), el('span', savedLabel())),
     el('div.src-actions',
+      el('button.btn.small', { onclick: () => saveProgress() }, icon('save'), 'Save progress'),
       el('button.btn.small', { onclick: () => actions.openSource() }, 'Change source'),
       src?.type === 'pcloud' ? el('button.btn.small', { onclick: () => actions.reloadPcloud() }, icon('refresh'), 'Refresh') : null));
 }
@@ -113,28 +119,36 @@ function folderCard(id, n) {
   const here = at(id).length;
   const total = countUnder(id);
   const pending = !leaf ? here : 0;
-  const path = pathOf(id);
   const isRoot = id === rootId();
+  const role = roleOf(id);
 
   const sideMark = { yes: '→', rest: '←', pick: '•' }[nd.side] || '';
   const f = el('div.folder', {
-    class: [isRoot && 'is-root', !leaf && 'is-split', multi && 'is-multi', pending && 'has-pending'].filter(Boolean).join(' '),
+    class: [isRoot && 'is-root', !leaf && 'is-split', multi && 'is-multi', pending && 'has-pending', role === 'tag' && 'is-tag'].filter(Boolean).join(' '),
     style: { '--n': n },
-  }, el('div.folder-tab', sideMark ? el('span.side-mark', sideMark) : null, pileName(id)));
+  }, el('div.folder-tab', sideMark ? el('span.side-mark', sideMark) : null, role === 'tag' ? icon('tag') : null, pileName(id)));
 
-  const stack = miniStack(keysUnder(id).slice(0, 3), total ? null : (leaf ? 'empty' : '—'));
+  const stack = miniStack(keysUnder(id).slice(0, 3), total ? null : (leaf ? 'empty' : '—'), total);
   stack.addEventListener('click', () => browsePile(id));
-  stack.setAttribute('aria-label', `Browse ${pileName(id)}`);
+  stack.setAttribute('aria-label', `Browse ${pileName(id)} (${plural(total, 'photo')})`);
 
   const info = el('div.folder-info', el('div.folder-count', total ? plural(total, 'photo') : 'empty'));
+  const outMeta = () => {
+    if (role === 'tag') {
+      const where = folderOf(id);
+      return el('div.folder-meta.out', icon('tag'), `keyword “${nd.name}”`, where ? el('small', ` · in ${folderLabel(where)}`) : el('small', ' · stays put'));
+    }
+    if (role === 'folder') return el('div.folder-meta.out', icon('folder'), folderLabel(folderOf(id)));
+    return null;
+  };
   if (multi) {
     info.append(el('div.folder-meta', icon('grid'), kidsOf(id).map((k) => node(k).name).join(' · ')));
     if (pending) info.append(el('div.folder-meta.pending', icon('play'), `${plural(pending, 'photo')} waiting here`));
   } else if (!leaf) {
     info.append(el('div.folder-meta', icon('split'), `${node(nd.yes).name} → · ← ${node(nd.rest).name}`));
     if (pending) info.append(el('div.folder-meta.pending', icon('play'), `${plural(pending, 'photo')} waiting here`));
-  } else if (path.length) {
-    info.append(el('div.folder-meta', icon('folder'), [...basePath(), ...path].join(' / ')));
+  } else if (!isRoot) {
+    info.append(outMeta());
   } else {
     info.append(el('div.folder-meta', 'Split this to start sorting'));
   }
@@ -149,22 +163,34 @@ function folderCard(id, n) {
   return f;
 }
 
-export function miniStack(keys, emptyText) {
+/** A fanned little stack of prints; `count` makes the pile visibly thicker. */
+export function miniStack(keys, emptyText, count = keys.length) {
   const s = el('button.mini-stack', { type: 'button' });
   if (!keys.length) { s.append(el('div.empty', emptyText || 'empty')); return s; }
+  const d = pileDepth(count, 16);
+  s.style.setProperty('--d', d + 'px');
+  if (d) s.append(pileBlock());
   const offs = [[-12, 4, -9], [10, 2, 7], [0, -2, -1]];
   keys.slice(0, 3).reverse().forEach((k, i, arr) => {
     const o = offs[3 - arr.length + i];
-    s.append(printEl(k, { x: o[0] + 'px', y: o[1] + 'px', r: (o[2] + (hashRand(k) - .5) * 5).toFixed(1) + 'deg' }));
+    s.append(printEl(k, { x: o[0] + 'px', y: o[1] - d / 2 + 'px', r: (o[2] + (hashRand(k) - .5) * 5).toFixed(1) + 'deg' }));
   });
   return s;
 }
+
+/** The paper edges of a pile under its top prints (height comes from --d). */
+export const pileBlock = () => el('div.pile-block', { 'aria-hidden': 'true' });
+
+export const isNsfw = (key) => state.settings.blurNsfw && tagsOf(key).includes(QUICK.nsfw);
+export const isFav = (key) => tagsOf(key).includes(QUICK.fav);
 
 export function printEl(key, pos = {}) {
   const p = byKey.get(key);
   const ph = el('div.ph');
   const pr = el('div.print', { style: { '--x': pos.x || '0px', '--y': pos.y || '0px', '--r': pos.r || '0deg' } }, ph);
   if (!p) { pr.classList.add('blank'); return pr; }
+  if (isNsfw(key)) pr.classList.add('nsfw');
+  if (isFav(key)) pr.classList.add('fav');
   const sync = thumbUrlSync(p);
   if (sync) ph.style.backgroundImage = `url("${sync}")`;
   else thumbUrl(p).then((u) => { if (u) ph.style.backgroundImage = `url("${u}")`; else pr.classList.add('blank'); });
@@ -212,29 +238,33 @@ function renderDock() {
 
 // ---------------------------------------------------------------- dialogs for piles
 
-/** Split a pile: two-way (swipe) or several piles (tap / drag). Resolves true when split. */
+/** Split a pile: two-way (swipe) or several piles (tap / drag). Each new pile is a folder or a tag. */
 export function splitDialog(id) {
   return new Promise((resolve) => {
     const nd = node(id);
     let mode = 'pair';
     let done = false;
-    const yesIn = el('input', { type: 'text', placeholder: 'e.g. Memes', autocomplete: 'off', autofocus: true });
-    const restIn = el('input', { type: 'text', value: nd.side === 'rest' ? nd.name : 'Other', autocomplete: 'off' });
-    const pairBox = el('div', el('label.field', el('span', 'Swipe right → new pile'), yesIn), el('label.field', el('span', '← Swipe left → the rest'), restIn));
-    const list = el('div.pick-list');
-    const addRow = (v = '') => {
-      const inp = el('input', { type: 'text', value: v, placeholder: `Pile ${list.children.length + 1}`, autocomplete: 'off' });
-      const row = el('div.pick-row', el('span.pick-n', String(list.children.length + 1)), inp,
-        el('button.x', { type: 'button', 'aria-label': 'Remove', onclick: () => { if (list.children.length > 2) { row.remove(); renumber(); } } }, icon('x')));
-      list.append(row);
-      return inp;
+    const yesEd = branchEditor({ parentId: id, badge: '→', placeholder: 'e.g. Memes', nameLabel: 'Swipe right: new pile' });
+    const restEd = branchEditor({ parentId: id, badge: '←', cfg: { name: nd.side === 'rest' ? nd.name : 'Other' }, nameLabel: 'Swipe left: the rest' });
+    const pairBox = el('div.branches',
+      el('div.branch-head', 'Swipe right → new pile'), yesEd.el,
+      el('div.branch-head', '← Swipe left → the rest'), restEd.el);
+    const list = el('div.branches');
+    const eds = [];
+    const renumber = () => eds.forEach((e, i) => { e.el.querySelector('.branch-badge').textContent = i + 1; e.nameInput.placeholder = `Pile ${i + 1}`; });
+    const addRow = () => {
+      const ed = branchEditor({
+        parentId: id, badge: eds.length + 1, placeholder: `Pile ${eds.length + 1}`, removable: true,
+        onRemove: () => { if (eds.length <= 2) return; eds.splice(eds.indexOf(ed), 1); ed.el.remove(); renumber(); },
+      });
+      eds.push(ed); list.append(ed.el);
+      return ed;
     };
-    const renumber = () => [...list.children].forEach((r, i) => { r.firstChild.textContent = i + 1; r.querySelector('input').placeholder = `Pile ${i + 1}`; });
-    ['', '', ''].forEach((v) => addRow(v));
+    for (let i = 0; i < 3; i++) addRow();
     const multiBox = el('div', { hidden: true },
       list,
-      el('button.btn.small', { type: 'button', style: { marginTop: '8px' }, onclick: () => addRow().focus() }, icon('folder'), 'Another pile'),
-      el('p.muted', { style: { marginTop: '10px' } }, 'Tap a tray or drag the print onto it. Switch on “Several” in the deck to send one photo to more than one pile — it’s copied into each folder and gets every pile name as a tag.'));
+      el('button.btn.small', { type: 'button', style: { marginTop: '10px' }, onclick: () => addRow().focus() }, icon('folder'), 'Another pile'),
+      el('p.muted', { style: { marginTop: '10px' } }, 'Tap a tray or drag the print onto it. Switch on “Several” in the deck to send one photo to more than one pile: it’s copied into each folder and gets every tag.'));
 
     const modeBtn = (m, title, sub, art) => el('button.mode', {
       type: 'button', 'data-mode': m, 'aria-pressed': m === mode ? 'true' : 'false',
@@ -242,7 +272,7 @@ export function splitDialog(id) {
         mode = m;
         s.el.querySelectorAll('.mode').forEach((b) => b.setAttribute('aria-pressed', b.dataset.mode === m ? 'true' : 'false'));
         pairBox.hidden = m !== 'pair'; multiBox.hidden = m !== 'multi';
-        (m === 'pair' ? yesIn : list.querySelector('input')).focus();
+        (m === 'pair' ? yesEd : eds[0]).focus();
       },
     }, el('span.mode-art', art), el('b', title), el('small', sub));
 
@@ -251,34 +281,52 @@ export function splitDialog(id) {
       el('div.modes',
         modeBtn('pair', 'Two piles', 'swipe right / left', el('span.mini-art', el('i'), el('i'))),
         modeBtn('multi', 'Several piles', 'tap or drag; can pick more than one', el('span.mini-art.many', el('i'), el('i'), el('i'), el('i')))),
+      el('p.muted.branch-help', 'Each pile can be a ', el('b', 'folder'), ' (pick where it goes) or a ', el('b', 'tag'), ' (files stay put and get a keyword).'),
       pairBox, multiBox);
 
     const s = sheet({
-      title: `Split “${pileName(id)}”`, body,
+      title: `Split “${pileName(id)}”`, body, className: 'wide',
       actions: [{ label: 'Cancel' }, { label: 'Split', primary: true, icon: 'split', onClick: () => submit() }],
       onClose: () => { if (!done) resolve(false); },
     });
     function submit() {
       if (mode === 'pair') {
-        if (!yesIn.value.trim()) { yesIn.focus(); return false; }
-        split(id, yesIn.value, restIn.value || 'Other');
-        toast(`New level: ${yesIn.value.trim()} / ${restIn.value.trim() || 'Other'}`);
+        const y = yesEd.value(), r = restEd.value();
+        if (!y.name) { yesEd.focus(); return false; }
+        if (!r.name) r.name = 'Other';
+        split(id, y, r);
+        toast(`New level: ${y.name} / ${r.name}`);
       } else {
-        const names = [...list.querySelectorAll('input')].map((i) => i.value.trim()).filter(Boolean);
-        if (new Set(names).size < 2) { toast('Name at least two piles', { error: true }); return false; }
-        splitMulti(id, names);
-        toast(`New level: ${[...new Set(names)].join(' · ')}`);
+        const cfgs = eds.map((e) => e.value()).filter((c) => c.name);
+        const names = [...new Set(cfgs.map((c) => c.name))];
+        if (names.length < 2) { toast('Name at least two piles', { error: true }); return false; }
+        splitMulti(id, cfgs);
+        toast(`New level: ${names.join(' · ')}`);
       }
       done = true; resolve(true);
       return true;
     }
     s.body.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.tagName === 'INPUT') { e.preventDefault(); if (submit()) s.close(); } });
+    setTimeout(() => yesEd.focus(), 350);
   });
 }
 
-async function addPickDialog(id) {
-  const v = await ask({ title: `Add a pile to “${pileName(id)}”`, fields: [{ name: 'name', label: 'Name', placeholder: 'e.g. Travel', required: true }], ok: 'Add pile' });
-  if (v) { addPick(id, v.name); toast(`Added “${v.name}”`); }
+function addPickDialog(id) {
+  const ed = branchEditor({ parentId: id, placeholder: 'e.g. Travel' });
+  const s = sheet({
+    title: `Add a pile to “${pileName(id)}”`, body: el('div', ed.el),
+    actions: [{ label: 'Cancel' }, {
+      label: 'Add pile', primary: true, icon: 'check',
+      onClick: () => {
+        const v = ed.value();
+        if (!v.name) { ed.focus(); return false; }
+        addPick(id, v); toast(`Added “${v.name}”`);
+        return true;
+      },
+    }],
+  });
+  s.body.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.tagName === 'INPUT') { e.preventDefault(); const v = ed.value(); if (v.name) { addPick(id, v); toast(`Added “${v.name}”`); s.close(); } } });
+  setTimeout(() => ed.focus(), 350);
 }
 
 function nodeMenu(id) {
@@ -290,10 +338,7 @@ function nodeMenu(id) {
   const item = (ic, label, fn, cls = '') => items.push(el('button.menu-item', { class: cls, onclick: () => { s.close(); fn(); } }, icon(ic), label));
   if (at(id).length && !leaf) item('play', `Sort the ${at(id).length} waiting`, () => actions.openDeck(id));
   item('grid', 'Look through the photos', () => browsePile(id));
-  if (!isRoot) item('pencil', 'Rename', async () => {
-    const v = await ask({ title: 'Rename pile', fields: [{ name: 'name', label: 'Name', value: nd.name, required: true }], ok: 'Rename' });
-    if (v) rename(id, v.name);
-  });
+  if (!isRoot) item(roleOf(id) === 'tag' ? 'tag' : 'pencil', 'Name, folder or tag…', () => pileSettings(id));
   if (leaf) item('split', 'Add a level (split this pile)', () => splitDialog(id));
   else {
     if (isMulti(id)) item('folder', 'Add another pile', () => addPickDialog(id));
@@ -331,7 +376,7 @@ function browseKeys(title, keys, ctx) {
     for (const k of slice) {
       const r = ((hashRand(k) - .5) * 5).toFixed(1) + 'deg';
       const pr = printEl(k, { r });
-      const b = el('button.print', { type: 'button', style: { '--r': r }, onclick: () => photoMenu(k, ctx, () => s.close()) }, pr.firstChild);
+      const b = el('button.print', { type: 'button', class: [isNsfw(k) && 'nsfw', isFav(k) && 'fav'].filter(Boolean).join(' '), style: { '--r': r }, onclick: () => photoMenu(k, ctx, () => s.close()) }, pr.firstChild);
       if (tagsOf(k).length) b.append(el('span.grid-tag', icon('tag'), String(tagsOf(k).length)));
       grid.append(b);
     }

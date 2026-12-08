@@ -5,14 +5,15 @@
 //                  more than one, then send — the photo goes into each (copied when filed).
 // Always:          swipe up → later (bottom of the deck), tag button → tag rack, ↶ → undo.
 
-import { el, $, clamp, hashRand, fmtDate, vibrate, plural } from './util.js';
+import { el, $, clamp, hashRand, fmtDate, vibrate, plural, pileDepth } from './util.js';
 import {
   state, byKey, node, at, orderKeys, pendingPiles, countUnder, isLeaf, keysUnder, rootId,
-  kidsOf, isMulti, relocate, setPlaces, placesOf, tagsOf,
+  kidsOf, isMulti, relocate, setPlaces, placesOf, tagsOf, toggleTag, QUICK, emit, roleOf,
 } from './store.js';
 import { displayUrl, fileOf } from './sources.js';
 import { icon, onBack, lightbox, toast } from './dialogs.js';
-import { printEl } from './desk.js';
+import { printEl, pileBlock } from './desk.js';
+import { saveProgress } from './session.js';
 import { openTagRack, renderCardTags } from './tags.js';
 
 const VISIBLE = 4;
@@ -71,6 +72,11 @@ function build() {
   ui.later = el('button.round', { 'aria-label': 'Later — put at the bottom', title: 'Later (↑)', onclick: () => commit('later') }, icon('later'));
   ui.tagBadge = el('span.badge');
   ui.tag = el('button.round.tagbtn', { 'aria-label': 'Tags', title: 'Tags (T)', onclick: () => openTags() }, icon('tag'), ui.tagBadge);
+  ui.nsfw = el('button.round.nsfwbtn', { 'aria-label': 'Mark NSFW', title: 'NSFW (N)', 'aria-pressed': 'false', onclick: () => quick('nsfw') }, el('span.nsfw-label', '18+'));
+  ui.fav = el('button.round.favbtn', { 'aria-label': 'Favourite', title: 'Favourite (H)', 'aria-pressed': 'false', onclick: () => quick('fav') }, icon('heart'));
+  ui.edge = pileBlock(); ui.edge.className = 'pile-edge';
+  ui.stack.append(ui.edge);
+  const controls = el('div.deck-controls', ui.undo, ui.nsfw, ui.fav, ui.tag, ui.later);
 
   let table, bottom;
   if (!S.multi) {
@@ -79,7 +85,7 @@ function build() {
     ui.labelR = el('div.side-label.right', yes.name + ' →');
     const trayL = tray(rest.id, 'left'), trayR = tray(yes.id, 'right');
     table = el('div.table', ui.labelL, ui.labelR, ui.stack, ui.note);
-    bottom = el('footer.deck-bottom', trayL.el, el('div.deck-mid', ui.undo, ui.tag, ui.later), trayR.el);
+    bottom = el('footer.deck-bottom.pair', controls, el('div.tray-row', trayL.el, trayR.el));
   } else {
     ui.labelL = ui.labelR = null;
     ui.severalBtn = el('button.pill', { type: 'button', 'aria-pressed': 'false', onclick: () => setSeveral(!S.several) }, el('span.pill-box'), 'Several');
@@ -88,7 +94,8 @@ function build() {
       S.kids.map((k, i) => tray(k, 'slot', i + 1).el));
     table = el('div.table', ui.stack, ui.note);
     bottom = el('footer.deck-bottom.multi',
-      el('div.deck-mid', ui.undo, ui.tag, ui.later, el('span.mid-gap'), ui.severalBtn, ui.send),
+      controls,
+      el('div.rack-bar', ui.severalBtn, ui.send),
       rack);
   }
 
@@ -96,7 +103,8 @@ function build() {
     el('header.deck-top',
       el('button.icon-btn', { 'aria-label': 'Back to desk', onclick: () => closeDeck() }, icon('back')),
       el('div.deck-title', el('small', S.multi ? 'sorting into several piles' : 'sorting'), el('span', title)),
-      el('div.deck-count', ui.count, 'left')),
+      el('div.deck-count', ui.count, 'left'),
+      el('button.icon-btn.save-btn', { 'aria-label': 'Save progress', title: 'Save progress (nothing is filed)', onclick: () => saveProgress() }, icon('save'))),
     el('div.progress', ui.bar),
     table, bottom,
   );
@@ -107,12 +115,12 @@ function build() {
 
 function tray(nodeId, kind, num) {
   const nd = node(nodeId);
-  const well = el('div.tray-well', el('div.mini-arrow', kind === 'slot' ? el('span.tray-num', String(num)) : icon(kind === 'left' ? 'arrowL' : 'arrowR')));
+  const well = el('div.tray-well', el('div.mini-arrow', kind === 'slot' ? el('span.tray-num', String(num)) : icon(kind === 'left' ? 'arrowL' : 'arrowR')), pileBlock());
   const count = el('div.tray-count', '0');
   const b = el('button.tray', {
     class: kind, 'aria-label': `Send to ${nd.name}`, 'data-node': nodeId,
     onclick: () => (S.several ? togglePick(nodeId) : commit([nodeId])),
-  }, well, el('div.tray-label.tape', nd.name), count, kind === 'slot' ? el('span.pick-mark', icon('check')) : null);
+  }, well, el('div.tray-label.tape', roleOf(nodeId) === 'tag' ? icon('tag') : null, nd.name), count, kind === 'slot' ? el('span.pick-mark', icon('check')) : null);
   const t = { el: b, well, count, nodeId, kind };
   S.trays.set(nodeId, t);
   renderTray(t);
@@ -123,9 +131,12 @@ function renderTray(t, landKey) {
   const keys = S.trayKeys.get(t.nodeId) || [];
   t.well.querySelectorAll('.print').forEach((p) => p.remove());
   const spread = t.kind === 'slot' ? 10 : 18;
+  const d = pileDepth(countUnder(t.nodeId), t.kind === 'slot' ? 10 : 16);
+  t.well.style.setProperty('--d', d + 'px');
+  t.well.classList.toggle('thick', d > 0);
   keys.slice(-3).forEach((k, i, arr) => {
     const r = (hashRand(k, 7) - .5) * 26;
-    const x = (hashRand(k, 3) - .5) * spread, y = (hashRand(k, 5) - .5) * 8;
+    const x = (hashRand(k, 3) - .5) * spread, y = (hashRand(k, 5) - .5) * 8 - d / 2;
     const pr = printEl(k, { x: x.toFixed(1) + 'px', y: y.toFixed(1) + 'px', r: r.toFixed(1) + 'deg' });
     if (k === landKey && i === arr.length - 1) pr.classList.add('land');
     t.well.append(pr);
@@ -151,6 +162,12 @@ function updateCounts() {
   const n = left ? tagsOf(S.queue[0]).length : 0;
   ui.tagBadge.textContent = n || '';
   ui.tagBadge.classList.toggle('show', n > 0);
+  const top = left ? tagsOf(S.queue[0]) : [];
+  ui.nsfw.disabled = ui.fav.disabled = !left;
+  ui.nsfw.setAttribute('aria-pressed', top.includes(QUICK.nsfw) ? 'true' : 'false');
+  ui.fav.setAttribute('aria-pressed', top.includes(QUICK.fav) ? 'true' : 'false');
+  for (const c of S.els.values()) markCard(c);
+  sizePile();
   if (ui.send) {
     ui.send.classList.toggle('show', S.several && S.picked.size > 0);
     ui.send.lastChild.textContent = S.picked.size > 1 ? `Send to ${S.picked.size}` : 'Send';
@@ -214,14 +231,18 @@ function makeCard(key) {
     ctags,
     el('div.stamp.yes', S.multi ? '' : node(n.yes).name),
     el('div.stamp.rest', S.multi ? '' : node(n.rest).name),
-    el('div.stamp.later', 'later'));
+    el('div.stamp.later', 'later'),
+    el('div.sticker.fav', { 'aria-hidden': 'true' }, icon('heart')),
+    el('div.sticker.nsfw', { 'aria-hidden': 'true' }, 'NSFW'));
   renderCardTags(ctags, key);
+  markCard(card);
   ctags.querySelectorAll('.new').forEach((c) => c.classList.remove('new'));
   const known = p.w && p.h ? p.w / p.h : 0.75;
   fitCard(card, known);
   img.onload = () => {
     if (img.naturalWidth) fitCard(card, img.naturalWidth / img.naturalHeight);
     img.classList.add('ready');
+    if (S && card === topCard()) sizePile();
   };
   img.onerror = () => card.classList.add('broken');
   const setSrc = () => { img.src = displayUrl(p); };
@@ -234,12 +255,36 @@ function makeCard(key) {
 function place(card, i) {
   const r = i === 0 ? card.__r * .25 : card.__r;
   card.style.setProperty('--r', r.toFixed(2) + 'deg');
-  card.style.setProperty('--ty', i * 5 + 'px');
+  card.style.setProperty('--ty', i * 5 - (S.lift || 0) + 'px');
   card.style.setProperty('--tx', (i ? (card.__r > 0 ? 1 : -1) * i * 2 : 0) + 'px');
   card.style.setProperty('--s', (1 - i * .025).toFixed(3));
   card.style.setProperty('--shade', (i * .06).toFixed(2));
   card.style.zIndex = String(VISIBLE - i);
   card.classList.toggle('top', i === 0);
+}
+
+/** The deck gets visibly thinner as you sort: a block of paper edges under the top print. */
+function sizePile() {
+  const top = topCard();
+  const d = top ? pileDepth(S.queue.length) : 0;
+  const lift = Math.round(d / 2);
+  ui.edge.style.setProperty('--d', d + 'px');
+  ui.edge.classList.toggle('show', d > 0);
+  if (top) {
+    ui.edge.style.width = top.style.width;
+    ui.edge.style.height = top.style.height;
+  }
+  ui.edge.style.setProperty('--lift', lift + 'px');
+  if (lift !== S.lift) {
+    S.lift = lift;
+    S.queue.slice(0, VISIBLE).forEach((k, i) => { const c = S.els.get(k); if (c) place(c, i); });
+  }
+}
+
+function markCard(c) {
+  const t = tagsOf(c.dataset.key);
+  c.classList.toggle('is-fav', t.includes(QUICK.fav));
+  c.classList.toggle('is-nsfw', t.includes(QUICK.nsfw));
 }
 
 function renderCards({ deal = false, enterFrom = null } = {}) {
@@ -251,6 +296,7 @@ function renderCards({ deal = false, enterFrom = null } = {}) {
     if (!c) { c = makeCard(k); S.els.set(k, c); fresh.push([c, i]); }
     place(c, i);
   });
+  ui.stack.prepend(ui.edge);
   [...want].reverse().forEach((k) => ui.stack.append(S.els.get(k)));
 
   for (const [c, i] of fresh) {
@@ -529,6 +575,42 @@ export function undo() {
 
 // ---------------------------------------------------------------- tags
 
+/** The ♥ and 18+ buttons: toggle the favourite / nsfw tag on the photo on top. */
+function quick(which) {
+  if (!S || !S.queue.length) return;
+  const key = S.queue[0];
+  const tag = QUICK[which];
+  const on = toggleTag(key, tag);
+  const card = S.els.get(key);
+  if (card) {
+    renderCardTags(card.querySelector('.ctags'), key);
+    markCard(card);
+    if (on) {
+      const st = card.querySelector('.sticker.' + which);
+      st.classList.remove('pop'); void st.offsetWidth; st.classList.add('pop');
+      if (which === 'fav') burstHeart(card);
+    }
+  }
+  const btn = which === 'fav' ? ui.fav : ui.nsfw;
+  btn.classList.remove('pressed'); void btn.offsetWidth; btn.classList.add('pressed');
+  if (state.settings.haptics) vibrate(on ? [8, 30, 8] : 6);
+  updateCounts();
+  emit('tags');
+}
+
+function burstHeart(card) {
+  const r = card.getBoundingClientRect();
+  const h = el('div.heart-burst', icon('heart'));
+  Object.assign(h.style, { left: r.left + r.width / 2 + 'px', top: r.top + r.height * .42 + 'px' });
+  $('#layer').append(h);
+  h.animate([
+    { transform: 'translate(-50%, -50%) scale(.2)', opacity: 0 },
+    { transform: 'translate(-50%, -50%) scale(1.25)', opacity: 1, offset: .35 },
+    { transform: 'translate(-50%, -60%) scale(1)', opacity: 1, offset: .6 },
+    { transform: 'translate(-50%, -110%) scale(.8)', opacity: 0 },
+  ], { duration: 800, easing: 'cubic-bezier(.2,.8,.3,1)' }).onfinish = () => h.remove();
+}
+
 function openTags() {
   if (!S || !S.queue.length) return;
   const key = S.queue[0];
@@ -549,6 +631,9 @@ function onKey(e) {
   if (k === 'ArrowUp') { e.preventDefault(); commit('later'); }
   else if (k === 'Backspace' || k === 'z' || k === 'Z') { e.preventDefault(); undo(); }
   else if (k === 't' || k === 'T') { e.preventDefault(); openTags(); }
+  else if (k === 'h' || k === 'H' || k === 'f' || k === 'F') { e.preventDefault(); quick('fav'); }
+  else if (k === 'n' || k === 'N') { e.preventDefault(); quick('nsfw'); }
+  else if ((e.ctrlKey || e.metaKey) && (k === 's' || k === 'S')) { e.preventDefault(); saveProgress(); }
   else if (k === 'Escape') closeDeck();
   else if (!S.multi && k === 'ArrowRight') { e.preventDefault(); commit([n.yes]); }
   else if (!S.multi && k === 'ArrowLeft') { e.preventDefault(); commit([n.rest]); }
@@ -605,4 +690,5 @@ export function relayout() {
     const p = byKey.get(c.dataset.key);
     fitCard(c, img.naturalWidth ? img.naturalWidth / img.naturalHeight : (p.w && p.h ? p.w / p.h : .75));
   }
+  sizePile();
 }

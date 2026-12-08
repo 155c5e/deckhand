@@ -140,3 +140,9 @@ export async function pool(items, limit, fn) {
   });
   await Promise.all(workers);
 }
+
+/** How thick (px) a pile of n prints looks: grows fast at first, then slowly, capped at max. */
+export function pileDepth(n, max = 36) {
+  if (!n || n < 2) return 0;
+  return Math.min(max, Math.round((max / 36) * 4 * Math.log2(n)));
+}

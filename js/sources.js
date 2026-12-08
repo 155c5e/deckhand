@@ -6,6 +6,7 @@ import { state, save } from './store.js';
 // ======================= pCloud =======================
 
 const HOSTS = ['api.pcloud.com', 'eapi.pcloud.com'];
+export const SESSION_FILE = '.deckhand-session.json';
 
 export class PCloudError extends Error {
   constructor(code, msg) { super(msg || `pCloud error ${code}`); this.code = code; }
@@ -117,6 +118,7 @@ export const pcloud = {
   async loadPhotos(folderId, recursive) {
     const meta = await this.listFolder(folderId, recursive);
     const out = [];
+    const sess = (meta.contents || []).find((c) => !c.isfolder && c.name === SESSION_FILE);
     const skip = state.settings.baseFolder.trim().toLowerCase();
     (function walk(folder, rel, top) {
       for (const c of folder.contents || []) {
@@ -124,6 +126,7 @@ export const pcloud = {
           if (recursive && !(top && c.name.toLowerCase() === skip)) walk(c, rel + c.name + '/', false);
           continue;
         }
+        if (c.name === SESSION_FILE) continue;
         const isImg = c.category === 1 || /^image\//.test(c.contenttype || '') || IMAGE_EXT.test(c.name);
         if (!isImg) continue;
         out.push({
@@ -134,7 +137,20 @@ export const pcloud = {
         });
       }
     })(meta, '', true);
-    return { photos: out, path: meta.path || '/' + (meta.name || '') };
+    return {
+      photos: out, path: meta.path || '/' + (meta.name || ''),
+      session: sess ? { fileid: sess.fileid, modified: Date.parse(sess.modified) || 0 } : null,
+    };
+  },
+
+  async saveSession(folderId, obj) {
+    const blob = new Blob([JSON.stringify(obj)], { type: 'application/json' });
+    return this.upload(folderId, SESSION_FILE, blob);
+  },
+
+  async readSession(fileid) {
+    const buf = await this.download(fileid);
+    return JSON.parse(new TextDecoder().decode(buf));
   },
 
   thumb(fileid, w, h) { return this.url('getthumb', { fileid, size: `${w}x${h}`, crop: 0 }); },
