@@ -43,6 +43,7 @@ export function openDeck(nodeId) {
 export function closeDeck(fromBack) {
   if (!S) return;
   if (!fromBack) S.release();
+  S.tagRack?.close();
   const flights = [...S.flying.values()];
   S = null;
   for (const f of flights) f.cards.forEach((c) => c.remove());
@@ -167,6 +168,7 @@ function updateCounts() {
   ui.nsfw.setAttribute('aria-pressed', top.includes(QUICK.nsfw) ? 'true' : 'false');
   ui.fav.setAttribute('aria-pressed', top.includes(QUICK.fav) ? 'true' : 'false');
   for (const c of S.els.values()) markCard(c);
+  if (S.tagRack) { if (left) S.tagRack.setKey(S.queue[0]); else S.tagRack.close(); }
   sizePile();
   if (ui.send) {
     ui.send.classList.toggle('show', S.several && S.picked.size > 0);
@@ -612,13 +614,34 @@ function burstHeart(card) {
 }
 
 function openTags() {
-  if (!S || !S.queue.length) return;
-  const key = S.queue[0];
-  const card = S.els.get(key);
-  openTagRack(key, () => {
-    if (card?.isConnected) renderCardTags(card.querySelector('.ctags'), key);
+  if (!S) return;
+  if (S.tagRack) { S.tagRack.close(); return; }
+  if (!S.queue.length) return;
+  const rack = openTagRack(S.queue[0], () => {
+    const card = topCard();
+    if (card) { renderCardTags(card.querySelector('.ctags'), card.dataset.key); markCard(card); }
     updateCounts();
-  });
+  }, { host: { reserve, digits: !S.multi } });
+  S.tagRack = rack;
+  const done = () => { if (S && S.tagRack === rack) S.tagRack = null; };
+  rack.onClose = done;
+}
+
+/** Make room for the tag rack so the photo stays fully visible. */
+function reserve(side, px) {
+  if (!S) return;
+  const root = $('#deck');
+  root.style.paddingRight = side === 'right' ? px + 'px' : '';
+  root.classList.toggle('with-panel', side === 'right');
+  let b = 0;
+  if (side === 'bottom') {
+    const tb = ui.stack.parentElement.getBoundingClientRect().bottom;
+    b = Math.max(0, Math.round(tb - (window.innerHeight - px)) + 6);
+  }
+  ui.stack.style.setProperty('--res-b', b + 'px');
+  root.classList.toggle('with-sheet', side === 'bottom');
+  requestAnimationFrame(() => relayout());
+  setTimeout(() => relayout(), 380);
 }
 
 // ---------------------------------------------------------------- keyboard

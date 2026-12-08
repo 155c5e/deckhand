@@ -4,13 +4,15 @@ import { state, photos, on } from './store.js';
 import { local, pcloud, releaseUrls } from './sources.js';
 import { initDesk, renderDesk, splitDialog } from './desk.js';
 import { initDeck, openDeck, deckOpen, relayout } from './deck.js';
+import { initViewer, openViewer } from './viewer.js';
 import { sheet, toast, icon, confirmBox } from './dialogs.js';
 import { plan, run, target } from './apply.js';
 import { saveProgress, downloadSession, loadSessionFile, offerPcloudSession, savedLabel } from './session.js';
 
 store.load();
 
-initDesk({ openDeck, openSource, openApply, openSettings, reopenLocal, reloadPcloud });
+initDesk({ openDeck, openSource, openApply, openSettings, reopenLocal, reloadPcloud, openViewer });
+initViewer({ onClose: () => renderDesk() });
 initDeck({ onClose: () => renderDesk(), splitDialog });
 on(() => { if (!deckOpen()) renderDesk(); });
 renderDesk();

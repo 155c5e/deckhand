@@ -18,7 +18,7 @@ export function el(spec, attrs, ...children) {
     }
   }
   for (const [k, v] of Object.entries(attrs)) {
-    if (v == null || v === false) continue;
+    if (v == null || (v === false && k !== 'draggable')) continue;
     if (k.startsWith('on') && typeof v === 'function') node.addEventListener(k.slice(2), v);
     else if (k === 'style' && typeof v === 'object') {
       for (const [sk, sv] of Object.entries(v)) {

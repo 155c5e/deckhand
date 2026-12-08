@@ -20,6 +20,7 @@ export function initDesk(a) {
   root.replaceChildren(
     el('header.topbar',
       el('div.plate', el('span.plate-title', 'Deckhand'), el('span.plate-sub', 'photo sorting desk')),
+      el('button.icon-btn.save-btn.viewer-btn#desk-viewer', { 'aria-label': 'Viewer: browse photos by tag', title: 'Viewer: browse by tag', onclick: () => actions.openViewer() }, icon('images')),
       el('button.icon-btn.save-btn#desk-save', { 'aria-label': 'Save progress', title: 'Save progress (nothing is filed)', onclick: () => saveProgress() }, icon('save')),
       el('button.icon-btn', { 'aria-label': 'Settings', onclick: () => actions.openSettings() }, icon('gear'))),
     el('main.desk-scroll', el('div.desk-inner#desk-inner')),
@@ -35,6 +36,8 @@ export function renderDesk() {
   inner.parentElement.scrollTop = scroll;
   const sv = $('#desk-save');
   if (sv) sv.hidden = !photos.length && !state.source;
+  const vw = $('#desk-viewer');
+  if (vw) vw.hidden = !photos.length;
   renderDock();
 }
 
@@ -202,10 +205,11 @@ export function printEl(key, pos = {}) {
 function tagShelf() {
   const usage = tagUsage();
   const wrap = el('section.tag-shelf');
-  wrap.append(el('div.section-label', el('span.tape', 'Tags'), el('small', photos.length ? 'tap a tag to see its photos' : 'tie these onto photos while sorting')));
+  wrap.append(el('div.section-label', el('span.tape', 'Tags'), el('small', photos.length ? 'tap a tag to browse its photos' : 'tie these onto photos while sorting'),
+    photos.length ? el('button.btn.small.shelf-view', { onclick: () => actions.openViewer() }, icon('images'), 'Viewer') : null));
   const rack = el('div.tag-rack.paper-board');
   for (const [t, keys] of usage) {
-    rack.append(tagChip(t, { count: keys.length, on: keys.length > 0, onclick: () => browseKeys(`🏷 ${t}`, keys, null) }));
+    rack.append(tagChip(t, { count: keys.length, on: keys.length > 0, onclick: () => (keys.length ? actions.openViewer({ tags: [t] }) : toast(`No photos tagged “${t}” yet`)) }));
   }
   rack.append(el('button.ltag.add', { type: 'button', onclick: () => manageTags() }, el('span.ltag-hole'), icon('pencil'), el('span.ltag-text', 'Edit tags')));
   wrap.append(rack);

@@ -76,8 +76,8 @@ export function onBack(fn) {
 const layer = () => $('#layer');
 export const openSheets = [];
 
-export function sheet({ title, body, actions = [], className = '', onClose, dismissable = true }) {
-  const scrim = el('div.scrim');
+export function sheet({ title, body, actions = [], className = '', onClose, dismissable = true, scrim: scrimKind = '' }) {
+  const scrim = el('div.scrim', { class: scrimKind });
   const head = el('div.sheet-head', el('h2', title || ''),
     dismissable ? el('button.x', { 'aria-label': 'Close', onclick: () => close() }, icon('x')) : null);
   const bodyEl = el('div.sheet-body', body);

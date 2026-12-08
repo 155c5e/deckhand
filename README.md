@@ -45,11 +45,24 @@ pile name as a keyword.
 
 ### Tags
 
-The **tag button** (or **T**) opens a rack of tags for the photo on top of the deck:
+The **tag button** (or **T**) opens a rack of tags for the photo on top of the deck.
+On a wide screen (laptop, tablet in landscape) it's a side panel next to the deck: nothing is
+dimmed, it stays open while you keep sorting and follows the photo on top (**T** or **Esc** closes
+it). On a phone in portrait it's a short sheet, and the photo shrinks into the space above it so
+it's always fully visible. The tags are:
 `needs-editing`, `wrong-date`, `favorite`, `duplicate`, `blurry`, `to-print`, `private`, plus any
 you add. Tags are separate from piles. They hang on the print while you sort, show up on the
 cork board on the desk (tap one to see its photos), and are written into the files as keywords
 when you file away with **Write tags**. Edit the list from the desk's cork board.
+
+### Viewer: browse by tag
+
+The **Viewer** (the photos button at the top of the desk, or tap any tag on the cork board) is a
+separate album view. Pick tags in the rail at the top: one tag shows its photos, several show
+photos with **any** or **all** of them; *untagged* finds what you haven't tagged yet. Tag piles
+count as tags too. Tap a print to see it big: swipe or ← → through the matching photos,
+♥ / **H** to favourite, the tag button / **T** to change tags, and tap a tag under the photo to
+jump to everything with that tag. NSFW photos stay veiled until you tap them (if blurring is on).
 
 ### ♥ and NSFW
 
@@ -150,7 +163,8 @@ js/desk.js                  home screen: photo box, folder tree, pile menus, spl
 js/branch.js                the "folder or tag?" editor for a pile (sub-folder / custom path)
 js/session.js               Save button, pCloud session file, session backup/restore
 js/deck.js                  the deck: swipe & drag physics, stamps, trays, several-pile mode, undo
-js/tags.js                  the tag rack (luggage tags) and the tags tied onto prints
+js/tags.js                  the tag rack (side panel on wide screens, sheet on phones) and the tags on prints
+js/viewer.js                the viewer: filter by tags, contact sheet, big photo with swipe
 js/store.js                 sorting tree, assignments, persistence
 js/sources.js               device folders/pickers, pCloud API client, thumbnails
 js/apply.js                 move/tag/zip engine
